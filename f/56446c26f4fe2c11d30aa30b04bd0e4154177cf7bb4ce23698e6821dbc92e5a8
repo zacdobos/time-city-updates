@@ -1,0 +1,389 @@
+// Time City: the city itself. No graphics here, so it can be tested on its own (tools/bot.mjs).
+// Same seed and same actions always give the same city. One tick is a twentieth of a month; a month is 10 s at normal speed.
+import {N,TILE,HALF,wx,idx,inside,LAND,SOIL,SLOPE,BANK,VALUE,ED,PLANT,STONE,STEEP,riverZ,bankAt,groundY,rocky,setLand,landSave,remap,forest} from './land.js';
+import {NATION} from './nations.js';
+import {ERAS,LEVELS,CRAFT,CALLED,SAYS,GREAT,LATER,MORE,NEWLAWS,RENAME,NEWIDEAS,LEGACY,LEADS,COUNCIL,ASK,CRISIS} from './eras.js';
+export {ERAS,LEGACY,ASK,CRISIS};
+export {N,TILE,HALF,wx,idx,inside,LAND,SOIL,SLOPE,STEEP,riverZ,bankAt,groundY,rocky};
+export const MONTH=20,YEAR=240;
+const clamp=(v,a=0,b=1)=>Math.min(b,Math.max(a,v));
+
+export const ZONES={
+ R:{id:1,name:'Homes',say:'Houses for ordinary families',cost:[8,16,30],cap:[2,3,5],levels:['Reed hut','Mudbrick house','Two-storey house','Courtyard block','Tall tenement'],pop:[4,9,16,95,190],size:[1,1,1,2,2]},
+ E:{id:2,name:'Estates',say:'Garden houses for wealthy families',cost:[45],cap:[3],levels:['Walled house','Pillared house','Noble villa'],pop:[8,14,24],size:[2,2,2]},
+ C:{id:3,name:'Market',say:'Stalls and shops',cost:[10,20,36],cap:[2,3,5],levels:['Stall','Shop','Merchant’s shop','Covered market','Trading house'],jobs:[4,8,14,70,130],size:[1,1,1,2,2]},
+ W:{id:4,name:'Workshops',say:'Potters, weavers and carpenters',cost:[10,20,36],cap:[2,3,5],levels:['Open yard','Workshop','Large workshop','Kiln yard','Great works'],jobs:[5,10,17,80,150],make:[.5,1.2,2.4,12,25],dirt:[.25,.4,.55,2.2,3.2],size:[1,1,1,2,2]},
+ F:{id:5,name:'Farmland',say:'Fields. The dark soil by the river is best',cost:[6],cap:[3],levels:['Field','Ditched field','Field with a water lift'],jobs:[2,2,3],food:[8,12,17],size:[1,1,1]},
+ H:{id:6,name:'Harbour',say:'Quays along the riverbank',cost:[60],cap:[3],levels:['Jetty','Boathouse','Quay with a crane'],jobs:[6,14,24],coin:[9,24,46],size:[1,1,1]},
+ Q:{id:7,name:'Stone yards',say:'Quarries on the northern rock',cost:[25],cap:[2],levels:['Stone yard','Deep quarry'],jobs:[8,16],stone:[1.6,3.8],dirt:[.3,.45],size:[1,1]}};
+export const ZKEY=[,'R','E','C','W','F','H','Q'];
+// placed buildings. r: reach in tiles, cov: what they give
+export const PLACE={
+ well:{name:'Well',group:'Services',cost:60,up:2,w:1,d:1,r:9,cov:{water:1},out:{water:[,,,1100,1500,2000]},jobs:0,say:'Clean water close to home'},
+ basin:{name:'Stone basin',group:'Services',cost:420,up:9,w:2,d:2,r:18,cov:{water:1,beauty:.25},out:{water:[,,,6000,9000,13000]},jobs:4,at:250,say:'Water for a whole quarter'},
+ granary:{name:'Granary',group:'Services',cost:260,up:6,w:2,d:2,r:14,cov:{store:1},store:500,jobs:6,say:'Keeps food for the dry months'},
+ healer:{name:'Healer',group:'Services',cost:220,up:10,w:1,d:1,r:14,cov:{health:1},jobs:4,at:120,say:'Treats the sick'},
+ fire:{name:'Fire tower',group:'Services',cost:200,up:8,w:1,d:1,r:15,cov:{fire:1},jobs:5,at:120,say:'Spots smoke early'},
+ watch:{name:'Watch house',group:'Services',cost:220,up:9,w:1,d:1,r:15,cov:{watch:1},jobs:6,at:200,say:'Keeps thieves away'},
+ school:{name:'Scribe school',group:'Services',cost:480,up:16,w:2,d:2,r:16,cov:{learn:1},know:1,jobs:10,at:300,say:'Teaches writing and earns knowledge'},
+ shrine:{name:'Shrine',group:'Beauty',cost:150,up:4,w:1,d:1,r:14,cov:{belief:1,beauty:.2},jobs:2,say:'A place to leave offerings'},
+ abbey:{name:'Sanctuary',group:'Beauty',cost:460,up:9,w:2,d:2,r:23,cov:{belief:1,beauty:.35},jobs:10,at:250,say:'Belief for a whole district, so you need far fewer shrines'},
+ square:{name:'Festival square',group:'Beauty',cost:380,up:8,w:2,d:2,r:16,cov:{fun:1,beauty:.2},jobs:3,at:250,say:'Music, games and feast days'},
+ palms:{name:'Palm grove',group:'Beauty',cost:25,up:0,w:1,d:1,r:4,cov:{beauty:.3},jobs:0,say:'Shade'},
+ garden:{name:'Lotus garden',group:'Beauty',cost:190,up:3,w:2,d:2,r:9,cov:{beauty:.6,fun:.5},jobs:1,at:150,say:'A pool with flowers round it'},
+ obelisk:{name:'Obelisk',group:'Beauty',cost:320,up:1,w:1,d:1,r:9,cov:{beauty:.7},stone:15,jobs:0,at:400,say:'Raises land value all round it'},
+ fountain:{name:'Fountain',group:'Beauty',cost:90,up:1,w:1,d:1,r:7,cov:{beauty:.5},jobs:0,at:80,say:'Cool water and somewhere to sit'},
+ theatre:{name:'Open theatre',group:'Leisure',cost:420,up:9,w:3,d:2,r:19,cov:{fun:1},jobs:14,at:300,say:'Plays and music every evening'},
+ baths:{name:'Bath house',group:'Leisure',cost:340,up:8,w:2,d:2,r:16,cov:{fun:.7,health:.7},jobs:8,at:200,say:'Keeps people clean, well and talking to each other'},
+ library:{name:'House of scrolls',group:'Services',cost:520,up:11,w:2,d:2,r:18,cov:{learn:1},know:1.6,jobs:8,at:400,say:'Every book you have, open to everyone'},
+ // making things at home. gives: what comes in each month
+ lumber:{name:'Woodcutter’s yard',group:'Production',cost:120,up:3,w:2,d:2,r:6,cov:{},gives:{timber:2.5},jobs:8,say:'Timber every month, and up to twice as much with trees close by'},
+ nursery:{name:'Tree nursery',group:'Production',cost:100,up:2,w:3,d:3,r:5,cov:{beauty:.35},gives:{timber:1.2},jobs:3,say:'Grows a little timber on any ground, and feeds woodcutters nearby'},
+ sawmill:{name:'Sawpit',group:'Production',cost:240,up:5,w:2,d:2,r:14,cov:{},jobs:10,at:120,say:'Woodcutters in reach get half as much timber again'},
+ carpenter:{name:'Carpenter’s shop',group:'Production',cost:220,up:4,w:2,d:2,r:0,cov:{},gives:{craft:9},uses:{timber:1},jobs:12,at:80,say:'Turns 1 timber a month into goods for the market'},
+ brick:{name:'Clay pit',group:'Production',cost:190,up:4,w:2,d:2,r:0,cov:{},gives:{stone:2.2},dirt:[,.4,.4,.8,.6,0],jobs:10,say:'Building stone and brick on any ground, with no rock needed'},
+ mill:{name:'Grinding house',group:'Production',cost:170,up:4,w:2,d:2,r:13,cov:{},jobs:5,at:80,say:'Farmland in reach gives a quarter more food'},
+ caravan:{name:'Caravan yard',group:'Production',cost:300,up:7,w:3,d:2,r:0,cov:{},coin:10,jobs:12,at:150,say:'Counts as a trade deal, so shops and quays can grow without one'},
+ fishery:{name:'Fishing jetty',group:'Food',cost:120,up:4,w:1,d:1,r:0,cov:{},food:14,shore:1,jobs:5,say:'Fish all year, flood or not'},
+ temple:{name:'Great temple',group:'Wonders',cost:2400,up:45,w:8,d:5,r:34,cov:{belief:1,beauty:.6,learn:.4},know:1.5,stone:60,jobs:40,at:700,say:'Belief for half the city'},
+ pyramid:{name:'Pyramid',group:'Wonders',cost:3000,up:30,w:8,d:12,r:20,cov:{beauty:.4,belief:.5},jobs:120,at:1000,say:'Five stages of stone. Finishing it is one of the goals of the age'}};
+Object.assign(PLACE,LATER);
+// what a nation calls things, and what they cost there. Everything that shows a name or a price reads ZONES, PLACE and ROADS
+const PLAIN={p:{},road:{},zone:{},law:{},g:{}},last=(L,e)=>{for(;e>0;e--)if(L?.[e-1])return L[e-1]};
+export function dress(id,e=1){const T=NATION[id],k=T.perk,E=ERAS[e],eg=id=='egypt',five=v=>Math.round(v/5)*5||1;
+ for(const q in PLACE){const p=PLACE[q],c=PLAIN.p[q]??={...p};p.name=last(CALLED[q],e)||c.name;p.say=last(SAYS[q],e)||c.say;p.cost=q=='palms'?c.cost:five(c.cost*E.cost*(p.group=='Wonders'?1:k.build||1));p.up=c.up*E.up;p.r=c.r*(/^(palms|garden|obelisk|fountain|nursery)$/.test(q)?1:E.r);if(c.stone)p.stone=Math.round(c.stone*(k.wonder||1))}
+ const nm=(q,v)=>PLACE[q].name=v;nm('palms',T.J[1]);if(e<2){nm('shrine',T.T[0]);nm('temple',T.T[1]);nm('obelisk',T.J[0]);nm('square',T.J[2]);if(eg){nm('school','Scribe school');nm('garden','Lotus garden')}}else nm('temple',GREAT[id][0]);nm('pyramid',wonderName(id,e));
+ for(const q in ZONES){const z=ZONES[q],c=PLAIN.zone[q]??={...z},L=LEVELS[e];z.cost=c.cost.map(v=>Math.round(v*E.cost));z.levels=q=='R'&&e<2?T.R:q=='E'&&e<2?T.E:L?.[q]||c.levels;z.name=L?.[q+'_']||c.name;z.say=q=='W'&&L?.w||c.say}
+ for(const q in ROADS)ROADS[q].cost=Math.max(1,Math.round((PLAIN.road[q]??=ROADS[q].cost)*(k.road||1)*E.cost));
+ for(const q in LAWS)LAWS[q].opts.forEach((o,i)=>{o.name=last(Array.from({length:5},(_,j)=>RENAME[q]?.[j+1]?.[i]),e)||(PLAIN.law[q+i]??=o.name)});
+ for(const g in GROUPS){PLAIN.g[g]??=GROUPS[g];GROUPS[g]=e>2&&COUNCIL[3][g]||PLAIN.g[g]}
+ const an=q=>(/^(?!uni)[aeiou]/i.test(PLACE[q].name)?'an ':'a ')+PLACE[q].name.toLowerCase();Object.assign(NEEDS,{health:an('healer'),fire:an('fire'),watch:an('watch'),learn:an('school'),belief:an('shrine')+' or temple',transit:an('stop')+' or station'});GOODS.craft[0]=CRAFT[e];NEEDS.timber=`timber from ${an('lumber')} or a trade`;NEEDS.deal=`a trade deal or ${an('caravan')}`;NEEDS.goods=CRAFT[e].toLowerCase()+' from the '+ZONES.W.name.toLowerCase();CITIES.forEach((c,i)=>c.lead=LEADS[e][i])}
+export const wonderName=(id,e)=>e<2?NATION[id].T[2]:GREAT[id][e-1];
+export const lawsIn=e=>Object.entries(LAWS).filter(([,l])=>(l.from||1)<=e);
+export const GOODS={food:['Food',1],craft:['Pottery',2.6],stone:['Stone',4],timber:['Timber',6],coin:['Coin',.5]};
+export const CITIES=[
+ {id:0,name:'Merou',place:'upstream',lead:'Queen Ameni',has:'food',wants:'stone',temper:'Proud. Controls the water before it reaches you.',opens:0,face:12},
+ {id:1,name:'Asteri',place:'on the coast',lead:'Dorios, sea merchant',has:'craft',wants:'food',temper:'Trades with anyone and always wants a better price.',opens:250,face:13},
+ {id:2,name:'Varn',place:'in the hills',lead:'Chief Oskar',has:'stone',wants:'craft',temper:'Slow to trust you and slower to forgive.',opens:450,face:14},
+ {id:3,name:'Ilex',place:'in the forest',lead:'Keeper Sela',has:'timber',wants:'craft',temper:'Scholarly. Tries to hire your brightest people.',opens:120,face:15}];
+// roads: 1 paved, 2 track, 3 avenue
+export const ROADS={2:{name:'Track',cost:4,say:'Cheap. Homes stay small beside it'},1:{name:'Paved',cost:10,say:'Homes and shops of any size'},3:{name:'Avenue',cost:26,say:'Trees on both sides raise land value'}};
+// the council. Each group holds seats by who lives here. op: what a law means to it, from -1 to 1
+export const GROUPS={temple:'Temple',traders:'Traders',workers:'Workers',nobles:'Nobles'};
+// pay: coins a month for each person, below 0 costs money
+export const LAWS={
+ waste:{name:'Waste',opts:[{name:'Street pits',say:'Costs nothing. Sickness spreads',op:{workers:-.3,nobles:-.6}},{name:'Carts',say:'A third less sickness',pay:-.035,op:{workers:.7,nobles:.5,traders:-.2,temple:.2}},{name:'Burning',say:'A little less sickness, more smoke',pay:-.012,op:{traders:.5,nobles:-.8,workers:.1}}]},
+ water:{name:'Water',opts:[{name:'Free',say:'Everyone draws what they need',op:{workers:.9,temple:.4}},{name:'Metered',say:'Pays for itself. Poorer homes use less',pay:.03,op:{traders:.5,workers:-.7,nobles:.3}},{name:'Rationed',say:'Fields do better in a dry year',op:{temple:.3,workers:-.4,nobles:-.6,traders:-.2}}]},
+ trade:{name:'Trade',opts:[{name:'Open',say:'Neighbours warm to you slowly',op:{traders:.9,nobles:.2}},{name:'Tolls',say:'20 a month from each deal. Neighbours grumble',op:{nobles:.6,workers:.3,traders:-.4,temple:.1}},{name:'Closed',say:'Deals stop. Local workshops sell more',op:{workers:.4,traders:-1,nobles:-.3}}]},
+ faith:{name:'Faith',opts:[{name:'One temple',say:'Shrines and temples count in full',op:{temple:1,nobles:.2}},{name:'Any faith',say:'Homes without a shrine mind less. More newcomers',op:{temple:-.6,traders:.7,workers:.3}},{name:'Temple dues',say:'The temple pays its share',pay:.04,op:{temple:-1,traders:.3,workers:.4,nobles:.4}}]},
+ watch:{name:'Watch',opts:[{name:'None',say:'Quiet streets are left to luck',op:{workers:.1,nobles:-.5,traders:-.4}},{name:'Patrols',say:'A third less crime',pay:-.03,op:{traders:.7,nobles:.7,workers:.2}},{name:'Curfew',say:'Half the crime, less leisure',pay:-.008,op:{nobles:.6,temple:.3,traders:-.3,workers:-.7}}]},...NEWLAWS};
+const noLaws=()=>Object.fromEntries(Object.keys(LAWS).map(k=>[k,0]));
+// the map in 100 named quarters, 24 tiles across
+export const QW=24,QN=10,QUARTER=['Hill Gate','Stonecutters’ Row','High Quarter','Falcon Rise','East Quarry','Weavers’ Row','Old Orchard','Scribes’ Quarter','Lamp Street','Sunrise Quarter','West Fields','Potters’ Quarter','Landing Quarter','Bakers’ Row','Acacia Quarter','Reed Bank','Fishermen’s Bank','Ferry Quarter','Boatyard','Heron Bank','South Reeds','Far Bank','South Landing','Lotus Quarter','Marsh End'];
+// the middle of the map keeps the plain names. Further out they come round again as New, Upper and Lower
+{const L=[...QUARTER];for(let q=0;q<QN*QN;q++){const x=q%QN,z=q/QN|0,n=(z%5)*5+x%5;QUARTER[q]=['','New ','Upper ','Lower '][(x/5|0)+2*(z/5|0)]+L[n]}}
+export const quarterAt=i=>Math.floor(i%N/QW)+QN*Math.floor((i/N|0)/QW);
+const FIX={water:'well',soil:'well',health:'healer',belief:'shrine',fire:'fire',watch:'watch',safe:'watch',learn:'school',fun:'square',beauty:'palms',value:'garden',power:'power',transit:'stop',calm:'stop',bins:'bins',uni:'uni',hospital:'hospital',timber:'lumber',stone:'brick',deal:'caravan'};
+// lines: which map each one feeds
+export const LINE={wire:'power',pipe:'water'};
+export const outOf=(b,k)=>{const L=PLACE[b.k]?.out?.[k];if(!L)return 0;for(let e=b.era||1;e<6;e++)if(L[e])return L[e];return 0};
+export const STYLES=12;                                                      // bridge designs
+const COV=['crime','sick','crowd','water','store','health','fire','watch','learn','belief','fun','beauty','shop','dirt','power','transit','bins','uni','hospital','traffic'];
+export const NEEDS={road:'a road to the landing',water:'clean water nearby',food:'food in the stores',work:'enough work in the city',shop:'a market within reach',health:'a healer',belief:'a shrine or temple',fire:'a fire tower',watch:'a watch house',learn:'a school',fun:'a public square or garden',beauty:'beauty: trees, gardens or water views',value:'higher land value',clean:'cleaner air',safe:'less crime nearby',paved:'a paved road',buyers:'more customers nearby',goods:'pottery from the workshops',room:'a full 2 by 2 block of the same dense zone',timber:'timber from a woodcutter or a trade',stone:'stone',deal:'a trade deal or a caravan yard',crews:'more workers',soil:'better soil or a well',power:'electricity',transit:'a stop or station nearby',bins:'its waste collected',uni:'a university in reach',hospital:'a hospital in reach',calm:'less traffic'};
+
+// the landing goes on the shore nearest the middle that has open ground behind it, looking north from the boats' channel
+export function landing(){for(let n=0;n<N-12;n++){const x=N/2+(n%2?-1:1)*Math.ceil(n/2);if(x<6||x>N-7)continue;let k=Math.min(N-1,Math.floor((riverZ(wx(x))+HALF)/TILE));while(k>10&&LAND[idx(x,k)]!=1)k--;while(k>10&&LAND[idx(x,k-1)]==1)k--;let ok=k>10;for(let q=1;q<9&&ok;q++)if(LAND[idx(x,k-q)]!=2||SLOPE[idx(x,k-q)]>STEEP)ok=0;if(ok)return[x,k]}return null}
+
+const pack=a=>{let s='',n=1;for(let i=1;i<=a.length;i++){if(i<a.length&&a[i]==a[i-1])n++;else{s+=(n>1?n:'')+String.fromCharCode(65+a[i-1]);n=1}}return s};
+const un=t=>{const a=new Uint8Array(N*N);let i=0;for(const m of t.matchAll(/(\d*)([A-Z])/g)){const n=+m[1]||1;a.fill(m[2].charCodeAt(0)-65,i,i+n);i+=n}return a};
+// a city saved on the first, 80-tile maps moves to the middle of a big one
+// how strongly a building reaches the tiles around it: worked out once for each size and radius
+const STAMP={};function stamp(w,d,r,flat){const key=w+','+d+','+r+(flat?'f':'');let s=STAMP[key];if(s)return s;const cx=w/2-.5,cz=d/2-.5,R=r+Math.max(w,d)/2,h=Math.ceil(R+Math.max(w,d)),o=[],f=[];for(let z=-h;z<=h;z++)for(let x=-h;x<=h;x++){const e=Math.sqrt((x-cx)*(x-cx)+(z-cz)*(z-cz))/R;if(e<=1){o.push(z*N+x);f.push(flat?Math.min(1,(1-e)*3+.35):1-e)}}return STAMP[key]={h,o:Int32Array.from(o),f:Float64Array.from(f)}}
+function widen(o){const M=80,F=(N-M)/2,at=i=>idx(i%M+F,(i/M|0)+F),map=t=>{if(!t)return t;const a=new Uint8Array(M*M),b=new Uint8Array(N*N);let i=0;for(const m of t.matchAll(/(\d*)([A-Z])/g)){const n=+m[1]||1;a.fill(m[2].charCodeAt(0)-65,i,i+n);i+=n}a.forEach((v,i)=>v&&(b[at(i)]=v));return pack(b)};
+ for(const k of['road','zone','dens','track'])o[k]=map(o[k]);for(const b of o.B){b.x+=F;b.z+=F}for(const p of o.petitions||[])if(p.x!=null){p.x+=F;p.z+=F}for(const p of o.past||[]){for(const k of'rzdk')p[k]=map(p[k]);for(const b of p.B){b[2]+=F;b[3]+=F}}
+ o.gate=at(o.gate);o.br=Object.fromEntries(Object.entries(o.br||{}).map(([i,v])=>[at(+i),v]));o.ed=o.ed?.map(([i,v])=>[((i/(M+1)|0)+F)*(N+1)+i%(M+1)+F,v]);o.plant=o.plant?.map(([i,v])=>[at(i),v]);if(o.v>1)o.stone=o.stone?.map(at);o.trend={};o.n=N}
+export class Sim{
+ constructor(s,o){this.dirty=1;this.tilesChanged=1;this.log=[];if(s)this.load(s);else this.fresh(o)}
+ fresh(o={}){const e=clamp(o.era||1,1,5),E=ERAS[e],known=e<2?[]:Object.keys(IDEAS).filter(k=>(IDEAS[k].from||1)<e);if(!o.keep)setLand({v:2,kind:'valley',...o.land},null,null,null,e>1);dress(o.nation||'egypt',e);Object.assign(this,{nation:o.nation||'egypt',era:e,start:e,wire:new Uint8Array(N*N),pipe:new Uint8Array(N*N),seed:4,t:0,money:Math.round((e<2?5000:6500)*E.cost/100)*100,tax:9,road:new Uint8Array(N*N),zone:new Uint8Array(N*N),dens:new Uint8Array(N*N),B:new Map(),nid:1,br:{},food:260*E.store,craft:e<2?0:20,stone:e<2?10:40,timber:e<2?30:60,know:0,mood:62,parts:{},pop:0,flood:{next:1,level:0,now:0,last:1},farm:1,deals:[],petitions:[],asked:{},ideas:known,laws:noLaws(),et:0,legacy:[],past:[],track:new Uint8Array(N*N),crisis:null,hit:[],beaten:0,loan:0,mandate:0,trend:{},stat:{},best:0,festival:0,history:[],done:0,debt:0,tradeIn:0,
+  city:CITIES.map(c=>({id:c.id,stand:c.id==2?-5:10,met:c.id==0,emb:0,mine:0,pop:600+c.id*140,wonder:0,warn:0}))});this.at=new Int32Array(N*N);
+  const[lx,z]=landing();this.gate=idx(lx,z-1);this.put('landing',lx,z,{pr:1});for(let k=1;k<9;k++)this.road[idx(lx,z-k)]=1;this.refresh()}
+ // everything that multiplies something: the nation, things learned, laws, and what past ages left behind
+ perk(k){let v=NATION[this.nation].perk[k]??1;for(const i of this.ideas)v*=IDEAS[i].perk?.[k]??1;for(const[e,l]of this.legacy)v*=LEGACY[e][l][2][k]??1;for(const l in this.laws)v*=LAWS[l].opts[this.laws[l]].perk?.[k]??1;return this.crisis?.on?v*(this.hard().perk?.[k]??1):v}
+ // what the hard time does, given what was chosen when the warning came
+ hard(){const C=CRISIS[this.crisis.e];return{kill:C.kill,mood:C.mood,perk:C.perk,...C.opts[this.crisis.pick??2][3]}}
+ trouble(){const c=this.crisis,C=CRISIS[this.era];
+  if(!c){if(!this.hit.includes(this.era)&&this.t-this.et>YEAR*2&&this.pop>[,500,1100,2200,3800,6000][this.era]&&!this.done&&this.rnd()<.12){this.hit.push(this.era);this.crisis={e:this.era,left:C.warn};this.say('crisis',C.open,{big:1})}return}
+  const D=CRISIS[c.e];if(c.on){const h=this.hard();if(h.kill){let n=0;for(const b of this.B.values())if(b.pop){const k=b.pop*h.kill*(this.cov(b,'health')>.12?.35:1);b.pop-=k;n+=k}c.lost=(c.lost||0)+n}}
+  if(--c.left>0)return;if(!c.on){c.on=1;c.left=D.last;this.say('hard',D.during);this.dirty=1}else{this.say('hard',D.over+(c.lost>=1?`. ${Math.round(c.lost)} people died`:''),{big:1});this.crisis=null;this.dirty=1}}
+ choose(i){const c=this.crisis;if(!c||c.on||c.pick!=null)return false;const o=CRISIS[c.e].opts[i];if(this.money<o[2])return false;this.money-=o[2];this.food+=o[3].food||0;c.pick=i;return true}
+ borrow(){if(this.loan>0)return false;const n=1000*ERAS[this.era].cost;this.money+=n;this.loan=n*1.2;return true}
+ // from the age of steam the city votes every five years. A happy city makes the council easier to win over
+ election(){if(this.era<3||(this.t-this.et)%(YEAR*5)||this.t==this.et)return;const ok=this.mood>=50;this.mandate=ok?.08:-.08;this.say('vote',ok?`You won the election with ${Math.round(clamp(this.mood+4,51,88))}% of the vote`:'You lost ground in the election. The council will be harder to win over')}
+ // homes, jobs and output of a building, which grow with the age it was built in
+ qty(b,f,l=b.lv){const v=ZONES[b.k][f]?.[l-1]||0,E=ERAS[b.era||1];return f=='stone'||b.k=='F'&&f=='jobs'?v:v*(f=='food'?E.food:E.pop)}
+ title(b){const k=b.k;return k=='pyramid'?wonderName(this.nation,b.era):ZONES[k]?(b.era>1&&LEVELS[b.era][k]||(k=='R'||k=='E'?NATION[this.nation][k]:PLAIN.zone[k].levels))[b.lv-1]:PLACE[k]?.name}
+ wonder(){for(const b of this.B.values())if(b.k=='pyramid'&&b.era==this.era)return b}
+ rnd(){let t=this.seed=(this.seed+0x6D2B79F5)|0;t=Math.imul(t^t>>>15,1|t);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}
+ say(kind,text,o={}){this.log.push({kind,text,t:this.t,...o})}
+ get year(){const E=ERAS[this.era];return E.y0+Math.floor((this.t-this.et)/YEAR)*E.yr}
+ get when(){const y=this.year;return y<0?-y+' BC':y+''}
+ get month(){return Math.floor(this.t%YEAR/MONTH)}
+
+ // ---- building and clearing. Every action returns {cost,...}, and can be undone
+ put(k,x,z,o={}){const p=PLACE[k],zn=ZONES[k],w=o.w||p?.w||1,d=o.d||p?.d||1,b={id:this.nid++,k,x,z,w,d,lv:zn?1:0,pop:0,pr:0,v:Math.floor(this.rnd()*12),good:0,bad:0,fire:0,gone:0,rot:0,era:this.era,born:this.era,...o};this.B.set(b.id,b);for(let j=0;j<d;j++)for(let i=0;i<w;i++)this.at[idx(x+i,z+j)]=b.id;b.rot=o.rot??this.face(b);this.dirty=this.tilesChanged=1;return b}
+ face(b){const c=[0,0,0,0];if(b.k=='H'||PLACE[b.k]?.shore||b.k=='landing'){let m=1e9,r=0;[[0,1],[1,0],[0,-1],[-1,0]].forEach(([u,v],i)=>{const d=bankAt(wx(b.x)+u*9,wx(b.z)+v*9);if(d<m-.01){m=d;r=i}});return r}for(let i=0;i<Math.max(b.w,b.d);i++){const q=(x,z)=>inside(x,z)&&this.road[idx(x,z)]?1:0;if(i<b.w){c[0]+=q(b.x+i,b.z+b.d);c[2]+=q(b.x+i,b.z-1)}if(i<b.d){c[1]+=q(b.x+b.w,b.z+i);c[3]+=q(b.x-1,b.z+i)}}const m=Math.max(...c);return b.w!=b.d?0:m?c.indexOf(m):0}
+ remove(b){for(let j=0;j<b.d;j++)for(let i=0;i<b.w;i++)if(this.at[idx(b.x+i,b.z+j)]==b.id)this.at[idx(b.x+i,b.z+j)]=0;this.B.delete(b.id);this.dirty=this.tilesChanged=1}
+ roadCost(i,k=1){return this.razes(i)*4+(!this.roadNew(i,k)?0:LAND[i]==0?70:this.road[i]?ROADS[k].cost:LAND[i]==1?20+ROADS[k].cost:ROADS[k].cost)}
+ // roads and track go straight through anything that grew on a zone, but not through what you placed yourself
+ opens(i){const b=this.B.get(this.at[i]);return !b||b.k in ZONES||b.k=='ruin'}
+ razes(i){const b=this.B.get(this.at[i]);return b&&b.k in ZONES?1:0}
+ // water tiles in a road that don't reach land at both ends. A crossing has to start and finish on a bank
+ adrift(tiles,k=1,ends=2){const T=new Set(tiles.filter(i=>this.road[i]||this.roadNew(i,k)&&this.roadOk(i))),on=i=>T.has(i)||this.road[i],seen=new Set(),bad=new Set();for(const a of T)if(LAND[a]==0&&!seen.has(a)){const L=[a],banks=new Set();seen.add(a);for(let h=0;h<L.length;h++){const x=L[h]%N,z=L[h]/N|0;for(const[u,v]of[[1,0],[-1,0],[0,1],[0,-1]])if(inside(x+u,z+v)){const j=idx(x+u,z+v);if(!on(j))continue;if(LAND[j])banks.add(j);else if(!seen.has(j)){seen.add(j);L.push(j)}}}if(banks.size<ends)for(const i of L)bad.add(i)}return bad}
+ roadNew(i,k=1){return LAND[i]?this.road[i]!=k:!this.road[i]}
+ roadOk(i){if(LAND[i]>1&&SLOPE[i]>STEEP*1.7)return false;return this.opens(i)}
+ blocked(k,x,z){const p=PLACE[k];for(let j=0;j<p.d;j++)for(let i=0;i<p.w;i++){if(!inside(x+i,z+j))return'Outside the map';const q=idx(x+i,z+j);if(this.road[q])return'There is a road here';if(this.track[q])return'There is track here';if(this.at[q])return'Something is already here';if(p.shore?LAND[q]!=1:p.wet?!LAND[q]:LAND[q]<2)return p.shore?'Needs the water’s edge':'Too close to the water';if(!p.shore&&LAND[q]>1&&SLOPE[q]>STEEP)return'Too steep. Level the ground first'}if(p.wet&&!this.near({x,z,w:p.w,d:p.d},2,i=>!LAND[i]))return'Has to stand beside water';if(p.jobs&&!p.shore&&this.net&&!this.reach({x,z,w:p.w,d:p.d}))return'Needs a road beside it';return''}
+ canPlace(k,x,z){const p=PLACE[k];if(p.from>this.era)return'Not invented yet';const e=this.blocked(k,x,z);if(e)return e;if(this.pop<(p.at||0))return`Needs ${p.at} people`;if(p.stone&&this.stone<p.stone)return`Needs ${p.stone} stone`;if(this.money<p.cost)return'Not enough money';if(k=='pyramid'&&this.wonder())return'You already have one';return''}
+ trackOk(i){return LAND[i]>1&&SLOPE[i]<=STEEP&&this.opens(i)&&this.road[i]!=3&&!this.track[i]}
+ trackCost(i){return PLACE.track.cost+this.razes(i)*4}
+ // power lines and pipes share the ground with anything. t: 'wire' or 'pipe', off: take it up
+ lineOk(t,i,off){return off?!!this[t][i]:!this[t][i]}
+ lineCost(t,i,off){return off?0:PLACE[t].cost*(LAND[i]?1:3)}
+ zoneOk(key,i){if(this.track[i]&&key!='X')return false;if(this.road[i]||this.at[i])return this.at[i]&&key=='X';const l=LAND[i];return key=='X'||(l<2||SLOPE[i]<=STEEP)&&(key=='H'?l==1:key=='Q'?l==3:l>=2&&!(key=='F'&&SOIL[i]<=.02))}
+ do(a){          // {type:'road'|'zone'|'place'|'clear', tiles, key, dens, k, x, z}
+  const u={tiles:[],removed:[],made:0,cost:0,line:a.type in LINE};let n=0;if(a.type=='zone'&&a.key!='X')a={...a,dens:Math.min(a.dens||0,ZONES[a.key].cost.length-1)};
+  if(a.type=='road'){let L=a.tiles.filter(i=>this.roadNew(i,a.kind)&&this.roadOk(i));const keep=()=>{const bad=this.adrift(L,a.kind),n=L.length;L=L.filter(i=>!bad.has(i));return n-L.length};const lost=keep();let sum=0;const k=L.findIndex(i=>(sum+=this.roadCost(i,a.kind))>this.money);if(k>=0){L=L.slice(0,k);keep();u.short=1}if(!L.length)return{error:u.short?'Not enough money':lost?'A bridge has to reach land on both sides':'Nothing to change here'};a={...a,tiles:L}}
+  if(a.type=='place'){const e=this.canPlace(a.k,a.x,a.z);if(e)return{error:e};const p=PLACE[a.k];for(let j=0;j<p.d;j++)for(let i=0;i<p.w;i++){const q=idx(a.x+i,a.z+j);u.tiles.push([q,this.road[q],this.zone[q],this.dens[q],this.track[q],this.wire[q],this.pipe[q]]);this.zone[q]=0}u.cost=p.cost;u.stone=p.stone||0;this.stone-=u.stone;const b=this.put(a.k,a.x,a.z);u.made=b.id;if(a.k=='pyramid')b.stage=0;n=1}
+  else for(const i of a.tiles){const c=a.type=='road'?this.roadCost(i,a.kind):a.type=='track'?this.trackCost(i):LINE[a.type]?this.lineOk(a.type,i,a.off)?this.lineCost(a.type,i,a.off):0:a.type=='zone'&&a.key!='X'?ZONES[a.key].cost[a.dens||0]:a.type=='clear'?(this.at[i]||this.road[i]||this.track[i]?4:0):0;
+   if(this.money-u.cost<c){u.short=1;break}
+   if(a.type=='road'){if(!this.roadNew(i,a.kind)||!this.roadOk(i))continue}
+   else if(a.type=='track'){if(!this.trackOk(i))continue}else if(LINE[a.type]){if(!this.lineOk(a.type,i,a.off))continue}
+   else if(a.type=='zone'){if(a.key=='X'){if(!this.zone[i]||this.at[i])continue}else{const b=this.B.get(this.at[i]);if(b&&b.k==a.key&&this.dens[i]!=(a.dens||0)){}else if(!this.zoneOk(a.key,i)||this.zone[i]==ZONES[a.key].id&&this.dens[i]==(a.dens||0))continue}}
+   else if(i==this.gate||this.B.get(this.at[i])?.k=='landing'||!this.at[i]&&!this.road[i]&&!this.zone[i]&&!this.track[i])continue;
+   u.tiles.push([i,this.road[i],this.zone[i],this.dens[i],this.track[i],this.wire[i],this.pipe[i]]);const b=this.B.get(this.at[i]);if(LINE[a.type]){this[a.type][i]=a.off?0:1;u.cost+=c;n++;continue}
+   if(a.type!='zone'&&b){this.remove(b);u.removed.push(b)}
+   if(a.type=='road'){this.road[i]=LAND[i]?a.kind||1:1;this.zone[i]=0}else if(a.type=='track'){this.track[i]=1;this.zone[i]=0}else if(a.type=='zone'){this.zone[i]=a.key=='X'?0:ZONES[a.key].id;this.dens[i]=a.dens||0}else{if(this.track[i])this.track[i]=0;else if(this.road[i])this.road[i]=0;else if(!b||!(b.k in ZONES))this.zone[i]=0}
+   u.cost+=c;n++}
+  // a stretch of bridge left with no bank to stand on goes too
+  if(a.type=='clear')for(const i of this.adrift([...this.road.keys()].filter(i=>this.road[i]&&LAND[i]==0),1,1)){u.tiles.push([i,this.road[i],this.zone[i],this.dens[i],this.track[i],this.wire[i],this.pipe[i]]);this.road[i]=0}
+  if(!n)return{error:u.short?'Not enough money':'Nothing to change here'};this.money-=u.cost;(this.undos??=[]).push(u);if(this.undos.length>20)this.undos.shift();this.dirty=this.tilesChanged=1;this.refresh();return{cost:u.cost,n,short:u.short}}
+ // the ground as it was before a stroke, so shaping can be cancelled or undone
+ ground(){return{ED:ED.slice(),PLANT:PLANT.slice(),STONE:STONE.slice()}}
+ setGround(g){ED.set(g.ED);PLANT.set(g.PLANT);STONE.set(g.STONE);this.reland()}
+ reland(){this.roadWas=null;remap(this.ideas.includes('irrig'));this.dirty=this.tilesChanged=1;this.refresh()}
+ paidGround(before,cost){if(cost>this.money)return false;this.money-=cost;(this.undos??=[]).push({ground:before,tiles:[],removed:[],cost});if(this.undos.length>20)this.undos.shift();return true}
+ undo(){const u=this.undos?.pop();if(!u)return false;if(u.ground){this.setGround(u.ground);this.money+=u.cost;return true}if(u.made&&this.B.get(u.made))this.remove(this.B.get(u.made));for(const[i,r,z,d,k,y,p]of u.tiles){this.wire[i]=y||0;this.pipe[i]=p||0;if(u.line)continue;const b=this.B.get(this.at[i]);if(b&&b.k in ZONES&&!z)this.remove(b);if(r&&b)this.remove(b);this.road[i]=r;this.zone[i]=z;this.dens[i]=d;this.track[i]=k||0}
+  for(const b of u.removed){let free=1;for(let j=0;j<b.d;j++)for(let i=0;i<b.w;i++)if(this.at[idx(b.x+i,b.z+j)])free=0;if(free){this.B.set(b.id,b);for(let j=0;j<b.d;j++)for(let i=0;i<b.w;i++)this.at[idx(b.x+i,b.z+j)]=b.id}}
+  this.money+=u.cost;this.stone+=u.stone||0;this.dirty=this.tilesChanged=1;this.refresh();return true}
+
+ // ---- maps of what reaches where. Only the part with anything on it, and what that reaches, is worked out
+ extent(){let x0=N,z0=N,x1=0,z1=0;for(let i=0;i<N*N;i++)if(this.road[i]||this.zone[i]||this.at[i]){const x=i%N,z=i/N|0;if(x<x0)x0=x;if(x>x1)x1=x;if(z<z0)z0=z;z1=z}const m=26;return this.box={x0:Math.max(0,x0-m),z0:Math.max(0,z0-m),x1:Math.min(N-1,x1+m),z1:Math.min(N-1,z1+m)}}
+ refresh(){this.dirty=0;this.memo={};const{x0,z0,x1,z1}=this.extent(),M=this.map??=Object.fromEntries(COV.map(k=>[k,new Float32Array(N*N)]));for(const k of COV)M[k].fill(0);
+  const spread=(m,b,r,v,flat)=>{const{h,o,f}=stamp(b.w,b.d,r,flat),n=f.length;if(b.x>h&&b.z>h&&b.x<N-h&&b.z<N-h){const i=idx(b.x,b.z);for(let k=0;k<n;k++)m[i+o[k]]+=v*f[k]}else for(let k=0;k<n;k++){const e=o[k]+h*N+h,x=b.x+e%N-h,z=b.z+(e/N|0)-h;if(inside(x,z))m[idx(x,z)]+=v*f[k]}};
+  // roads joined to the landing
+  const net=this.net=new Uint8Array(N*N),q=[this.gate];net[this.gate]=this.road[this.gate];while(q.length){const i=q.pop(),x=i%N,z=i/N|0;for(const[a,b]of[[1,0],[-1,0],[0,1],[0,-1]])if(inside(x+a,z+b)){const j=idx(x+a,z+b);if(this.road[j]&&!net[j]){net[j]=1;q.push(j)}}}
+  this.lines();const R=this.road,was=this.roadWas;if(!was||R.some((v,i)=>v!=was[i])){this.spans();this.roadWas=R.slice()}const E=ERAS[this.era],Kd=this.perk('dirt');this.jobs=0;this.up=0;this.store=300*E.store;this.know1=0;let n=0;this.count={};
+  for(const b of this.B.values()){this.count[b.k]=(this.count[b.k]||0)+1;const p=PLACE[b.k],z=ZONES[b.k];if(p&&b.pr>=1&&!b.fire){for(const[k,v]of Object.entries(p.cov))spread(M[k],b,p.r*this.perk(k)*(this.linked.has(b.id)?1.25:1),v,k!='beauty');this.up+=p.up;this.store+=(p.store||0)*this.perk('store')*E.store;this.know1+=(p.know||0)*this.perk('know');this.jobs+=b.k=='pyramid'?(b.stage>=5?20:p.jobs):p.jobs;if(p.dirt?.[b.era])spread(M.dirt,b,6,p.dirt[b.era]*Kd);if(b.keep)spread(M.beauty,b,6,.35)}
+   else if(z&&b.pr>=1&&!b.gone){if(z.jobs)this.jobs+=this.qty(b,'jobs');if(b.keep)spread(M.beauty,b,6,.35);if(b.k=='C')spread(M.shop,b,6+b.lv*1.6,.5+b.lv*.3,1);if(z.dirt)spread(M.dirt,b,4+b.lv,z.dirt[b.lv-1]*Kd*[1,1,1.35,1,.3][b.era-1]);if(b.k=='E')spread(M.beauty,b,4,.25)}
+   if(b.gone)spread(M.beauty,b,4,-.35);if(b.pop)spread(M.crowd,b,4.5,b.pop/70/ERAS[b.era].pop);else if(b.gone||b.k=='ruin')spread(M.crime,b,4,.3)}
+  for(let i=0;i<N*N;i++)if(this.road[i]){n+=this.road[i]==3?2:1;if(this.road[i]==3)spread(M.beauty,{x:i%N,z:i/N|0,w:1,d:1},2.5,.14)}this.up+=n*.12*E.up;this.supply(M);
+  // from the age of steam, crowded streets jam unless something else carries people
+  const Kj=this.perk('traffic');if(this.era>2)for(let z=z0;z<=z1;z++)for(let i=idx(x0,z);i<=idx(x1,z);i++)M.traffic[i]=clamp(Kj*(Math.min(2,M.crowd[i])*.38+Math.min(1,M.shop[i])*.14)*(M.transit[i]>.9?.25:M.transit[i]>.12?.45:1));
+  // crime follows crowds, shops, empty houses and people out of work. sickness follows crowds, bad water and dirt
+  const idle=Math.max(0,-(this.work||0)),La=this.laws,cw=[1,.66,.5][La.watch],sw=[1,.67,.85][La.waste],Kc=this.perk('crime'),Ks=this.perk('sick');for(let z=z0;z<=z1;z++)for(let i=idx(x0,z);i<=idx(x1,z);i++){const c=Math.min(2.2,M.crowd[i]);M.crime[i]=clamp((M.crime[i]+c*(.3+idle*1.2)+Math.min(1,M.shop[i])*.16*(c>.05))*(M.watch[i]>.12?.3:1)*(M.fun[i]>.12?.85:1)*cw*Kc);M.sick[i]=clamp((c*(M.water[i]>.12?.24:.55)+M.dirt[i]*.3*(c>.05))*(M.health[i]>.12?.35:1)*sw*Ks);if(La.waste==2)M.dirt[i]+=c*.12}
+  const V=this.value=VALUE.slice();for(let z=z0;z<=z1;z++)for(let x=x0;x<=x1;x++){const i=idx(x,z),b=BANK[i];V[i]=clamp(.18+.2*clamp(1-b/60)+.3*Math.min(1.4,M.beauty[i])+.08*(M.water[i]>.2)+.07*(M.shop[i]>.2)+.07*(M.watch[i]>.2)+.07*(M.fire[i]>.2)+.07*(M.learn[i]>.2)+.07*(M.belief[i]>.2)-.3*Math.min(1.6,M.dirt[i])-.14*M.crime[i]-.1*M.sick[i]-.16*M.traffic[i])}}
+ // power and water. Everything joined to a power station by lines (or to a waterworks by pipes) reaches the streets beside it.
+ // from the age of steam the city also needs enough of both. Running short slows growth and work but never cuts anyone off
+ supply(M){this.grid={};for(const t in LINE){const k=LINE[t],K=this[t],live=new Uint8Array(N*N),q=[],g=this.grid[k]={live,has:0,need:0,ok:1,n:0},on=i=>{if(K[i]&&!live[i]){live[i]=1;q.push(i)}};
+   for(const b of this.B.values())if(PLACE[b.k]?.out?.[k]&&b.pr>=1&&!b.fire){g.has+=outOf(b,k);g.n++;if(this.era>2)this.near(b,1,i=>{on(i);return false})}
+   if(this.era<3)continue;while(q.length){const i=q.pop(),x=i%N,z=i/N|0;for(const[a,b]of[[1,0],[-1,0],[0,1],[0,-1]])if(inside(x+a,z+b))on(idx(x+a,z+b))}
+   const R=PLACE[t].r*this.perk(k),{h,o}=stamp(1,1,R,0),m=M[k];for(let i=0;i<N*N;i++)if(live[i]){const x=i%N,z=i/N|0;for(const v of o){const e=v+h*N+h,X=x+e%N-h,Z=z+(e/N|0)-h;if(inside(X,Z)){const j=idx(X,Z);if(m[j]<.5)m[j]=.5}}}
+   for(const b of this.B.values())if(b.k in ZONES&&b.k!='F'&&b.pr>=1&&!b.gone&&this.cov(b,k)>.12)g.need+=b.pop+(ZONES[b.k].jobs?this.qty(b,'jobs')*.5:0);g.ok=g.need>g.has?g.has/g.need:1}}
+ // what's running short, if anything
+ short(){return this.era>2&&this.pop>300?Object.keys(this.grid||{}).filter(k=>this.grid[k].n&&this.grid[k].ok<1):[]}
+ // trees round a spot, from 0 to 1. Wild ones, planted ones and nurseries all count
+ woods(x,z,w,d){let n=0,all=0;this.near({x,z,w,d},6,i=>{all++;const X=i%N,Z=i/N|0;if(this.at[i]){const b=this.B.get(this.at[i]);if(b?.k=='nursery'&&b.pr>=1)n+=1.6;else if(b?.k=='palms')n++}else if(!this.road[i]&&!this.zone[i]&&LAND[i]>1&&PLANT[i]!=2)n+=PLANT[i]==1?1.3:forest(wx(X),wx(Z))>.5?.5:.12;return false});return clamp(n/all*2.2)}
+ mills(b,k){for(const c of this.B.values())if(c.k==k&&c.pr>=1&&!c.fire&&Math.hypot(c.x+1-b.x-b.w/2,c.z+1-b.z-b.d/2)<PLACE[k].r+1)return true;return false}
+ // what one building brings in each month, before staffing
+ yields(b){const p=PLACE[b.k],o={};for(const g in p.gives||{})o[g]=p.gives[g]*(g=='craft'?ERAS[b.era||1].pop*this.perk('craft'):g=='stone'?this.perk('stone'):b.k=='lumber'?(1+this.woods(b.x,b.z,b.w,b.d))*(this.mills(b,'sawmill')?1.5:1):1);return o}
+ // track. A run that joins two stations, or a station and the edge of the map, has a train on it
+ lines(){this.rails=[];this.linked=new Set();const K=this.track,seen=new Uint8Array(N*N),nx=i=>[[1,0],[-1,0],[0,1],[0,-1]].map(([a,b])=>inside(i%N+a,(i/N|0)+b)?idx(i%N+a,(i/N|0)+b):-1);if(!K.some(v=>v))return;
+  const walk=a=>{const P=new Map([[a,-1]]),L=[a];for(let h=0;h<L.length;h++)for(const j of nx(L[h]))if(j>=0&&K[j]&&!P.has(j)){P.set(j,L[h]);L.push(j)}return{P,L}},st=i=>{for(const j of nx(i)){const b=j>=0&&this.B.get(this.at[j]);if(b&&b.k=='rail'&&b.pr>=1)return b.id}return 0};
+  for(let i=0;i<N*N;i++)if(K[i]&&!seen[i]){const{L}=walk(i);const S=[],E=[];for(const j of L){seen[j]=1;const s=st(j);if(s)S.push([j,s]);if(j%N==0||j%N==N-1||j<N||j>=N*N-N)E.push(j)}if(!S.length)continue;
+   const{P,L:far}=walk(S[0][0]),to=[...far].reverse().find(j=>S.some(s=>s[0]==j&&s[1]!=S[0][1]))??[...far].reverse().find(j=>E.includes(j));if(to==null)continue;const path=[];for(let j=to;j>=0;j=P.get(j))path.push(j);if(path.length<4)continue;for(const s of S)this.linked.add(s[1]);this.rails.push({path,edge:E.includes(to)})}}
+ // bridges. Water tiles joined by road make one bridge, which keeps its own design. It climbs from each bank to 4.4 m so boats fit under
+ spans(){const H=this.deck=new Float32Array(N*N),G=this.slope=new Float32Array(N*N),A=this.axis=new Uint8Array(N*N),D=new Uint8Array(N*N),q=[],wet=i=>this.road[i]&&LAND[i]==0,side=(i,s)=>{const x=i%N,z=i/N|0,[a,b]=[[0,-1],[0,1],[-1,0],[1,0]][s];return inside(x+a,z+b)?idx(x+a,z+b):-1},rise=e=>Math.min(4.4,1.4+1.5*(e-.5));
+  for(let i=0;i<N*N;i++)if(wet(i))for(let s=0;s<4;s++){const j=side(i,s);if(j>=0&&this.road[j]&&LAND[j]>0&&!D[i]){D[i]=1;q.push(i)}}
+  for(let h=0;h<q.length;h++)for(let s=0;s<4;s++){const j=side(q[h],s);if(j>=0&&wet(j)&&!D[j]){D[j]=Math.min(200,D[q[h]]+1);q.push(j)}}
+  const links=i=>[0,1,2,3].map(s=>{const j=side(i,s);return j>=0&&this.road[j]?j:-1}),W=r=>r.map(j=>j>=0&&LAND[j]==0);
+  for(let i=0;i<N*N;i++)if(this.road[i]&&LAND[i]<2){const r=links(i),w=W(r),sc=a=>(r[a]>=0)+(r[a+1]>=0)+(LAND[i]?3*(w[a]+w[a+1]):0);A[i]=sc(0)>=sc(2)?0:1}
+  const next=[],used=new Array(STYLES).fill(0),seen=new Uint8Array(N*N),old=this.br||{};this.br={};
+  for(let i=0;i<N*N;i++)if(wet(i)&&!seen[i]){const T=[i];seen[i]=1;for(let h=0;h<T.length;h++)for(let s=0;s<2;s++){const j=side(T[h],A[i]*2+s);if(j>=0&&wet(j)&&A[j]==A[i]&&!seen[j]){seen[j]=1;T.push(j)}}const c={};let k=null;for(const t of T)if(old[t]!=null&&(c[old[t]]=(c[old[t]]||0)+1)>T.length*.25)k=old[t];if(k==null)next.push(T);else{used[k]++;for(const t of T)this.br[t]=k}}
+  for(const T of next){let k=0;for(let n=0;n<STYLES;n++){const c=(T[0]*7+n*5)%STYLES;if(!n||used[c]<used[k])k=c}used[k]++;for(const t of T)this.br[t]=k}
+  for(let i=0;i<N*N;i++)if(this.road[i]&&LAND[i]<2){const r=links(i),w=W(r),a=A[i]*2;const X=wx(i%N),Z=wx(i/N|0);
+   const e=s=>{const j=r[a+s];if(LAND[i]==0)return j>=0&&LAND[j]==0?rise((D[i]+D[j])/2):j>=0?1.4:rise(Math.max(.5,D[i]));return j>=0&&LAND[j]==0?1.4:groundY(X+(a?(s?3:-3):0),Z+(a?0:s?3:-3))+.12},p=e(0),n=e(1);H[i]=(p+n)/2;G[i]=(n-p)/TILE;if(LAND[i])for(let s=0;s<4&&this.br[i]==null;s++)if(w[s])this.br[i]=this.br[r[s]]}}
+ deckY(x,z){const i=idx(clamp(Math.floor((x+HALF)/TILE),0,N-1),clamp(Math.floor((z+HALF)/TILE),0,N-1));return this.road[i]&&LAND[i]<2?this.deck[i]+this.slope[i]*(this.axis[i]?x-wx(i%N):z-wx(i/N|0)):null}
+ near(b,r,f){for(let z=Math.max(0,b.z-r);z<Math.min(N,b.z+b.d+r);z++)for(let x=Math.max(0,b.x-r);x<Math.min(N,b.x+b.w+r);x++)if(f(idx(x,z)))return true;return false}
+ paved(b){return this.near(b,2,i=>this.net[i]&&this.road[i]!=2)}
+ reach(b){return this.near(b,2,i=>this.net[i])}
+ cov(b,k){let m=0;for(let j=0;j<b.d;j++)for(let i=0;i<b.w;i++)m=Math.max(m,this.map[k][idx(b.x+i,b.z+j)]);return m}
+ val(b){return this.value[idx(b.x,b.z)]}
+ around(b,r){let n=0;this.near(b,r,i=>{const c=this.B.get(this.at[i]);if(c&&c.pop)n+=c.pop/(c.w*c.d);return false});return n}
+
+ // ---- what each building needs for each level. The first level with something missing is where it stops
+ wants(b,e=b.era){const Kt=this.perk('timber'),has=k=>this.cov(b,k)>.12,v=this.val(b),river=bankAt(wx(b.x),wx(b.z))<26,Ld=this.deals.length+Math.min(2,this.count?.caravan||0),S=[];
+  if(b.k=='R')S.push([['road',this.reach(b)],['water',has('water')||river]],[['water',has('water')],['food',this.food>5],['work',this.work>(b.lv>1?-.24:-.12)]],[['shop',has('shop')],['belief',has('belief')]],[['health',has('health')],['fire',has('fire')],['watch',has('watch')],['safe',this.cov(b,'crime')<.6],['value',v>.4],['paved',this.paved(b)],['timber',this.timber>=4*Kt||b.lv>3]],[['learn',has('learn')],['fun',has('fun')],['value',v>.52],['timber',this.timber>=8*Kt||b.lv>4]]);
+  else if(b.k=='E')S.push([['road',this.reach(b)],['water',has('water')],['food',this.food>5],['value',v>.4],['clean',this.cov(b,'dirt')<.35]],[['belief',has('belief')],['health',has('health')],['watch',has('watch')],['safe',this.cov(b,'crime')<.4],['value',v>.55]],[['learn',has('learn')],['fun',has('fun')],['value',v>.7]]);
+  else if(b.k=='C')S.push([['road',this.reach(b)],['crews',this.staff>.45]],[['buyers',this.around(b,6)>50],['goods',this.craft>2]],[['watch',has('watch')],['buyers',this.around(b,7)>140]],[['value',v>.42],['paved',this.paved(b)],['fire',has('fire')],['buyers',this.around(b,8)>380],['timber',this.timber>=5*Kt||b.lv>3]],[['value',v>.55],['deal',Ld>1],['belief',has('belief')],['timber',this.timber>=9*Kt||b.lv>4]]);
+  else if(b.k=='W')S.push([['road',this.reach(b)],['crews',this.staff>.45]],[['water',has('water')||river]],[['fire',has('fire')],['shop',has('shop')]],[['watch',has('watch')],['timber',this.timber>=5*Kt||b.lv>3]],[['learn',has('learn')],['stone',this.stone>=8||b.lv>4],['timber',this.timber>=9*Kt||b.lv>4]]);
+  else if(b.k=='F')S.push([['road',this.reach(b)]],[['soil',SOIL[idx(b.x,b.z)]>.3||has('water')]],[['shop',has('store')||has('shop')],['soil',SOIL[idx(b.x,b.z)]>.45||has('water')]]);
+  else if(b.k=='H')S.push([['road',this.reach(b)],['crews',this.staff>.45]],[['deal',Ld>0]],[['deal',Ld>1],['watch',has('watch')]]);
+  else if(b.k=='Q')S.push([['road',this.reach(b)],['crews',this.staff>.45]],[['fire',has('fire')||has('watch')||has('water')]]);
+  for(const[l,L]of Object.entries(MORE[e]?.[b.k]||{}))for(const k of L)S[l-1].push([k,k=='clean'?this.cov(b,'dirt')<.45:k=='calm'?this.cov(b,'traffic')<.55:has(k)]);return S}
+ // an older building is judged by its own age. What it would need to be rebuilt for this one comes back in miss, with old set
+ needFor(b){if(!ZONES[b.k])return[];const n=this.check(b);if(!this.dated(b))return n;const u=this.check(b,this.era);return{...n,old:1,ready:u.level>=b.lv,miss:u.level>=b.lv?[]:u.miss}}
+ dated(b){return b.era<this.era&&!b.keep}
+ keepable(b){return b.era<this.era&&(b.keep||[...this.B.values()].filter(c=>c.keep).length<5)}
+ check(b,e){const S=this.wants(b,e),cap=ZONES[b.k].cap[this.dens[idx(b.x,b.z)]]??ZONES[b.k].cap[0];for(let l=0;l<S.length;l++){const miss=S[l].filter(q=>!q[1]).map(q=>q[0]);if(miss.length)return{level:l,miss,cap};if(l+1>=cap)return{level:cap,miss:[],cap,max:1}}return{level:S.length,miss:[],cap,max:1}}
+ block(b){           // four same dense lots that could become one big building
+  const Z=this.zone[idx(b.x,b.z)],D=this.dens[idx(b.x,b.z)];for(const[ox,oz]of[[0,0],[-1,0],[0,-1],[-1,-1]]){const x=b.x+ox,z=b.z+oz;let ok=1;const L=[];for(let j=0;j<2&&ok;j++)for(let i=0;i<2;i++){if(!inside(x+i,z+j)){ok=0;break}const q=idx(x+i,z+j),c=this.B.get(this.at[q]);if(this.zone[q]!=Z||this.dens[q]!=D||this.road[q]||c&&(c.w>1||c.k!=b.k||c.fire||c.pr<1)){ok=0;break}if(c)L.push(c)}if(ok)return{x,z,L}}return null}
+
+ // ---- council
+ seats(){const s={temple:12,traders:8,workers:14,nobles:4};for(const b of this.B.values()){if(b.gone||b.pr<1)continue;const z=ZONES[b.k];if(b.k=='shrine')s.temple+=2;else if(b.k=='abbey')s.temple+=7;else if(b.k=='temple')s.temple+=30;else if(b.k=='C'||b.k=='H')s.traders+=z.jobs[b.lv-1]*.5;else if(b.k=='R')s.workers+=b.pop*.16;else if(b.k=='E')s.nobles+=b.pop*.9}const t=s.temple+s.traders+s.workers+s.nobles;for(const k in s)s[k]/=t;return s}
+ // share of the council that would vote for a law. Half or more carries it
+ vote(k,o,s=this.seats()){const a=LAWS[k].opts[o].op,c=LAWS[k].opts[this.laws[k]||0].op;let y=0;for(const g in s)y+=s[g]*clamp(.5+((a[g]||0)-(c[g]||0))*.55);return clamp(y+(this.mandate||0))}
+ bribe(){return Math.round((80+this.pop*.18)*ERAS[this.era].cost**.5/10)*10}
+ pass(k,o,pay){if(this.laws[k]==o)return'';const v=this.vote(k,o);if(v<.5){if(!pay)return'The council voted it down';const c=this.bribe();if(this.money<c)return'Not enough money';this.money-=c}this.laws[k]=o;this.mood=clamp(this.mood+(v-.5)*14,0,100);this.refresh();return''}
+ lawPay(k,o){return k=='trade'?o==1?20*this.deals.length:0:(LAWS[k].opts[o].pay||0)*this.pop*ERAS[this.era].rich}
+ // ---- what opens the next era
+ goals(){const t=this.stat,p=this.wonder(),pc=v=>Math.round(v*100)+'%',tr=new Set(this.deals.map(d=>d.c)).size,at=(n,k,v)=>[n,pc(t[k]||0),pc(v),(t[k]||0)/v],low=(n,k,v)=>[`${n}, ${pc(v)} or less`,pc(t[k]??1),pc(v),this.pop<50||t[k]==null?0:clamp(1-(t[k]-v)/.6)],
+   head=n=>[['People',Math.round(this.pop),n,this.pop/n],[PLACE.pyramid.name+' stages',p?.stage||0,5,(p?.stage||0)/5]],k=this.ideas.filter(i=>IDEAS[i].from==this.era).length;
+  return[,()=>[...head(3000),at('Homes with clean water','water',.9),at('Children in school','learn',.5),['Trading partners',tr,3,tr/3],low('Crime','crime',.25)],
+   ()=>[...head(5000),at('Homes with a healer','health',.85),at('Children in school','learn',.7),['New ideas learned',k,2,k/2],low('Crime','crime',.2)],
+   ()=>[...head(8000),at('Homes with electricity','power',.75),at('Homes near a stop or station','transit',.6),at('Buildings brought up to date','fresh',.7),low('Sickness','sick',.22)],
+   ()=>[...head(12000),at('Homes with waste collected','bins',.85),at('Homes near a university','uni',.6),['Airports',this.count.airport||0,1,this.count.airport||0],low('Traffic','traffic',.25)],
+   ()=>[...head(18000),at('Homes with a hospital in reach','hospital',.85),at('Buildings brought up to date','fresh',.85),['Mood',Math.round(this.mood),75,this.mood/75],low('Smoke','dirt',.16)]][this.era]()}
+ // the next age. Everything standing stays; buildings are rebuilt a few at a time once they have what the new age needs
+ advance(l){if(!this.done||this.era>=5||!LEGACY[this.era][l])return false;this.remember(1);this.legacy.push([this.era,l]);this.era++;this.crisis=null;this.beaten=0;this.mandate=0;for(const c of this.city)c.wonder=0;this.et=this.t;this.done=0;this.undos=[];this.petitions=[];dress(this.nation,this.era);this.money+=2500*ERAS[this.era].cost;this.dirty=this.tilesChanged=1;this.refresh();this.demand();return true}
+ // a small copy of the map, kept at the end of every age and every four years. Between ages the older ones thin out
+ remember(turn=0){this.past.push({turn,e:this.era,w:this.when,p:Math.round(this.pop),r:pack(this.road),z:pack(this.zone),d:pack(this.dens),k:pack(this.track),y:pack(this.wire),B:[...this.B.values()].map(b=>[b.k,b.lv,b.x,b.z,b.w,b.d,b.rot,b.v,b.era,b.stage??0,b.gone,b.id])});const m=this.past.findIndex(q=>!q.turn);if(this.past.length>11&&m>=0)this.past.splice(m,1)}
+ // the city as it was. Everything not remembered is read from today
+ then(q){const o=Object.create(this);Object.assign(o,{era:q.e,road:un(q.r),zone:un(q.z),dens:un(q.d),track:un(q.k),wire:q.y?un(q.y):new Uint8Array(N*N),pipe:new Uint8Array(N*N),B:new Map(),at:new Int32Array(N*N),br:{},tilesChanged:1,crisis:null});for(const[k,lv,x,z,w,d,rot,v,era,stage,gone,id]of q.B){o.B.set(id,{id,k,lv,x,z,w,d,rot,v,era,stage,gone,pr:1,pop:gone?0:ZONES[k]?.pop?3:0,fire:0});for(let j=0;j<d;j++)for(let i=0;i<w;i++)o.at[idx(x+i,z+j)]=id}o.refresh();return o}
+ renew(b){b.era=this.era;if(b.k!='F'&&b.k!='Q')b.pr=.06;this.dirty=this.tilesChanged=1}
+ // ---- quarters: who lives there, which way it's going, and what would help most
+ inQuarter(q){return[...this.B.values()].filter(b=>b.k in ZONES&&quarterAt(idx(b.x,b.z))==q)}
+ score(q){let n=0;for(const b of this.inQuarter(q))n+=b.gone?0:b.lv*b.w*b.d;return n}
+ best4(k,L){const p=PLACE[k];if(p.gives||k=='caravan')return this.site(k,L);let top=null,m=0;const X=L.map(b=>b.x+b.w/2),Z=L.map(b=>b.z+b.d/2),R=(p.r+Math.max(p.w,p.d)/2)*.86;for(let z=Math.max(0,Math.floor(Math.min(...Z)-p.r*.6));z<Math.min(N,Math.max(...Z)+p.r*.6);z++)for(let x=Math.max(0,Math.floor(Math.min(...X)-p.r*.6));x<Math.min(N,Math.max(...X)+p.r*.6);x++){let n=0;for(let i=0;i<L.length;i++)if(Math.hypot(X[i]-x-p.w/2,Z[i]-z-p.d/2)<R)n++;if(n<=m||this.blocked(k,x,z))continue;if(this.zone[idx(x,z)])n-=.5;if(n>m){m=n;top=[x,z,Math.ceil(n)]}}return top}
+ // a good place for somewhere that makes things: open ground by a road, near the people asking, with trees for a woodcutter
+ site(k,L){const p=PLACE[k],cx=L.reduce((n,b)=>n+b.x,0)/L.length,cz=L.reduce((n,b)=>n+b.z,0)/L.length;let top=null,m=-1e9;for(let z=Math.max(0,cz-34|0);z<Math.min(N,cz+34);z++)for(let x=Math.max(0,cx-34|0);x<Math.min(N,cx+34);x++){if(this.blocked(k,x,z))continue;let n=-Math.hypot(x-cx,z-cz)*.03;for(let j=0;j<p.d;j++)for(let i=0;i<p.w;i++)if(this.zone[idx(x+i,z+j)])n-=.6;if(n+1.5<m)continue;if(k=='lumber')n+=this.woods(x,z,p.w,p.d)*1.5;if(p.dirt)n-=(this.map.crowd[idx(x,z)]||0)*2;if(n>m){m=n;top=[x,z,L.length]}}return top}
+ // the shortest line or pipe from what's already joined up to the homes that need it
+ run4(t,L){const k=LINE[t],g=this.grid?.[k];if(this.era<3||!g?.n||g.ok<1)return null;const cx=L.reduce((n,b)=>n+b.x,0)/L.length,cz=L.reduce((n,b)=>n+b.z,0)/L.length,to=L.slice().sort((a,b)=>Math.hypot(a.x-cx,a.z-cz)-Math.hypot(b.x-cx,b.z-cz))[0],R=PLACE[t].r*this.perk(k)*.92;let s=null,m=1e9;const see=(x,z)=>{const d=Math.abs(x-to.x)+Math.abs(z-to.z);if(d<m){m=d;s=[x,z]}};
+  for(let i=0;i<N*N;i++)if(g.live[i])see(i%N,i/N|0);for(const b of this.B.values())if(PLACE[b.k]?.out?.[k]&&b.pr>=1&&!b.fire)see(clamp(to.x,b.x,b.x+b.w-1),clamp(to.z,b.z,b.z+b.d-1));if(!s)return null;let top=null;
+  for(const xf of[0,1]){const T=new Set(),X=Math.sign(to.x-s[0]),Z=Math.sign(to.z-s[1]);let x=s[0],z=s[1];T.add(idx(x,z));const gx=()=>{while(x!=to.x){x+=X;T.add(idx(x,z))}},gz=()=>{while(z!=to.z){z+=Z;T.add(idx(x,z))}};xf?(gx(),gz()):(gz(),gx());const tiles=[...T].filter(i=>this.lineOk(t,i)),hit=L.filter(b=>[...T].some(i=>Math.hypot(i%N-b.x-b.w/2+.5,(i/N|0)-b.z-b.d/2+.5)<R)),cost=tiles.reduce((n,i)=>n+this.lineCost(t,i),0);if(tiles.length&&(!top||hit.length>top.hit.length))top={tiles,hit,cost}}return top}
+ // worked out once after each change to the maps, since the screen asks often
+ advice(q){return(this.memo??={})[q]??=this.advise(q)}
+ advise(q){const m={},B=this.inQuarter(q).filter(b=>b.pr>=1&&!b.fire),soon=[...this.B.values()].filter(b=>PLACE[b.k]&&b.pr<1),enough=f=>f=='lumber'?this.count.lumber>this.pop/1200||soon.some(s=>s.k==f):f=='brick'?(this.count.brick||0)+(this.count.Q||0)>this.pop/1500||soon.some(s=>s.k==f):f=='caravan'&&soon.some(s=>s.k==f),coming=(f,b)=>PLACE[f]?.gives||f=='caravan'?enough(f):soon.some(s=>s.k==f&&Math.hypot(s.x+s.w/2-b.x-b.w/2,s.z+s.d/2-b.z-b.d/2)<PLACE[f].r+Math.max(s.w,s.d)/2);   // don't ask twice for what's already going up
+  for(const b of B)for(const k of this.needFor(b).miss){const f=FIX[k]&&!(b.k=='F'&&k!='soil')?FIX[k]=='garden'&&this.pop<150?'palms':FIX[k]:k=='shop'?b.k=='F'?'granary':'shop':k;if(coming(f,b))continue;(m[f]??={need:k,L:[]}).L.push(b)}
+  return Object.entries(m).sort((a,b)=>b[1].L.length-a[1].L.length).slice(0,3).map(([f,o])=>{const p=PLACE[f],a={fix:f,need:o.need,n:o.L.length,L:o.L,homes:o.L.filter(b=>ZONES[b.k].pop).length};if(p){a.cost=p.cost;a.at=this.pop<(p.at||0)?p.at:0;if(!a.at)a.spot=this.best4(f,o.L);const t=o.need=='power'?'wire':o.need=='water'?'pipe':'',l=t&&this.run4(t,o.L);if(l&&l.hit.length>=Math.max(1,(a.spot?.[2]||0)*.6)&&l.cost<=p.cost){const m=l.tiles[l.tiles.length>>1];Object.assign(a,{fix:t,cost:l.cost,at:0,tiles:l.tiles,hit:l.hit,spot:[m%N,m/N|0,l.hit.length]})}}return a})}
+
+ // ---- one step
+ step(){this.t++;const T=this.t;if(T%(this.dirty?5:10)==0)this.refresh();
+  const workers=this.pop*.52;this.staff=this.jobs?clamp(workers/this.jobs):1;this.work=workers?(this.jobs-workers)/workers:1;
+  this.demand();this.grow();
+  for(const b of this.B.values()){
+   if(b.pr<1){const big=b.w*b.d;b.pr=Math.min(1,b.pr+1/(b.k=='pyramid'?80:PLACE[b.k]?16+big*3:12+b.lv*5+big*3));if(b.pr>=1){this.dirty=1;b.nw=T;if(PLACE[b.k])this.say('built',this.title(b)+' finished',{b:b.id})}continue}
+   if(b.fire)this.burn(b);else if((T+b.id*7)%MONTH==0)this.monthly(b)}
+  this.floodStep();if(T%MONTH==0)this.monthEnd();if(T%(MONTH*3)==0)this.season();if(T%YEAR==0)this.yearEnd()}
+ demand(){const p=this.pop,Z={R:0,E:0,C:0,W:0,F:0,H:0,Q:0};for(const b of this.B.values())if(b.k in Z&&!b.gone){const z=ZONES[b.k];Z[b.k]+=this.qty(b,z.jobs?'jobs':'pop')*(b.k=='R'&&b.pr>=1?1-Math.min(1,b.pop/this.qty(b,'pop')):1)}
+  this.cap=Z;const food=this.foodIn||0,eat=p*.115+2,tax=(9-this.tax)*.035;
+  // pull is how much people want to live here. Empty homes slow new building, but never stop people moving in
+  const pull=(this.mood-42)/40+Math.min(.5,this.work*1.1)+.2+tax+(this.laws.faith==1?.08:0);this.pull=clamp(pull,-1,1);
+  this.D={R:clamp(pull-Z.R/(60+p*.14),-1,1),E:p<250?-1:clamp((p*.05-Z.E)/40+tax,-1,1),C:clamp((6+p*.15-Z.C)/(14+p*.03)+tax*.6,-1,1),W:clamp((10+p*.2+this.tradeIn*.6-Z.W)/(16+p*.04)+tax*.6,-1,1),F:clamp((eat*1.3+6-food)/(8+eat*.3),-1,1),H:clamp((8+this.deals.length*40+p*.02-Z.H)/30,-1,1),Q:clamp((40+p*.03-Z.Q)/30,-1,1)}}
+ grow(){const E=[],{x0,z0,x1,z1}=this.box;for(let z=z0;z<=z1;z++)for(let i=idx(x0,z);i<=idx(x1,z);i++)if(this.zone[i]&&!this.at[i])E.push(i);const tries=Math.min(6,Math.ceil(E.length*.045));for(let n=0;n<tries;n++){const i=E[Math.floor(this.rnd()*E.length)],z=this.zone[i];if(this.at[i])continue;const k=ZKEY[z];let D=this.D[k];if(k=='C'&&this.map.shop[i]<.12&&this.around({x:i%N,z:i/N|0,w:1,d:1},6)>20)D=Math.max(D,.4);   // streets with no shop always want one
+  if(D<=0||this.rnd()>.25+D*.75)continue;let x=i%N,y=i/N|0,w=ZONES[k].size[0];
+   if(w==2){let ok=0;for(const[a,b]of[[0,0],[-1,0],[0,-1],[-1,-1]]){ok=1;for(let j=0;j<2;j++)for(let q=0;q<2;q++)if(!inside(x+a+q,y+b+j)||this.zone[idx(x+a+q,y+b+j)]!=z||this.at[idx(x+a+q,y+b+j)])ok=0;if(ok){x+=a;y+=b;break}}if(!ok)continue}
+   const t={k,x,z:y,w,d:w,lv:1};if(!this.reach(t))continue;if(k=='R'||k=='E'){const m=this.wants(t)[0];if(m.some(q=>!q[1]))continue}this.put(k,x,y,{w,d:w});this.demand()}}
+ level(b,l){const z=ZONES[b.k],s=z.size[l-1],era=b.era,keep=b.keep;
+  if(s==2&&b.w==1){const q=this.block(b);if(!q)return 0;let pop=0;for(const c of q.L){pop+=c.pop;this.remove(c)}const need=l>4?8:4;this.timber-=need*this.perk('timber');if(b.k=='W'&&l>4)this.stone-=8;this.put(b.k,q.x,q.z,{w:2,d:2,lv:l,pop:Math.min(pop,this.qty(b,'pop',l)),up:1,era,keep});return 1}
+  if(s==1&&b.w==2){const p=b.pop;this.remove(b);for(let j=0;j<2;j++)for(let i=0;i<2;i++)this.put(b.k,b.x+i,b.z+j,{lv:l,pop:Math.min(p/4,this.qty(b,'pop',l)),pr:.35,era});return 1}
+  if(l>b.lv&&l==5){this.timber-=8*this.perk('timber');if(b.k=='W')this.stone-=8}b.from=b.lv;b.lv=l;b.pr=l>b.lv?0:.15;b.up=1;this.dirty=this.tilesChanged=1;return 1}
+ monthly(b){const T=this.t;if(b.k=='pyramid')return this.pyramid(b);
+  // fire can start anywhere people cook or bake clay
+  if(b.k!='landing'&&!PLACE[b.k]?.cov?.water&&b.k!='F'&&b.k!='palms'&&this.pop>120&&!b.gone){const risk=(b.k=='W'?.0006:.00018)*(1+b.lv*.25)*(this.cov(b,'fire')>.12?.18:1)*this.perk('fire');if(this.rnd()<risk){b.fire=1;b.burn=0;this.say('fire','Fire!',{b:b.id,big:1});return}}
+  const z=ZONES[b.k];if(!z){const p=PLACE[b.k];if(p&&this.dated(b)&&p.group!='Wonders'&&b.k!='obelisk'&&b.k!='palms'&&this.rnd()<.09)this.renew(b);return}const n=this.needFor(b),t=n.level,cap=this.qty(b,'pop');
+  if(n.ready&&!b.gone&&t>0&&this.rnd()<.16)return this.renew(b);
+  if(t==0){b.bad++;b.good=0;if(b.bad>=4){if(!b.gone){b.gone=1;b.pop=0;b.bad=0;this.dirty=1;if(b.k!='F')this.say('gone',this.title(b)+' abandoned: needs '+(NEEDS[this.check(b).miss[0]]),{b:b.id})}else if(b.bad>=9){this.remove(b)}}}
+  else if(b.gone){if(b.bad>0)b.bad--;else if(this.D[b.k]>0){b.gone=0;b.lv=1;if(b.w>1&&z.size[0]==1){this.level(b,Math.min(3,t));return}b.pr=.3;this.dirty=this.tilesChanged=1}}
+  else if(t>b.lv&&!n.old){b.bad=0;b.good++;const full=z.pop?b.pop>=cap*.8:this.staff>.6,room=this.D[b.k]>-.35;if(b.good>=2+(b.lv>3)&&full&&room&&!(b.lv>1&&this.lack?.length)){b.good=0;const l=b.lv+1;if(this.level(b,l)){this.say('up',LEVELS[b.era]?.[b.k]?.[l-1]||z.levels[l-1],{b:b.id});return}b.noroom=1}}
+  else if(t<b.lv){b.good=0;b.bad++;if(b.bad>=4){b.bad=0;const l=b.lv-1;this.say('down',this.title(b)+' ran down: needs '+NEEDS[this.check(b).miss[0]],{b:b.id});this.level(b,l);return}}
+  else{b.good=0;if(b.bad)b.bad--}
+  if(z.pop&&!b.gone&&this.B.has(b.id)){const pull=this.pull;if(pull>-.25||b.k=='E')b.pop=Math.min(cap,b.pop+cap*(.22+.3*Math.max(0,pull))*this.perk('grow'));if(this.mood<38||this.work<-.25)b.pop=Math.max(0,b.pop-cap*.1);if(this.food<=0)b.pop=Math.max(0,b.pop-cap*.08);if(t==0)b.pop*=.7;if(this.cov(b,'sick')>.7)b.pop*=.94}}
+ burn(b){b.burn++;const cover=this.cov(b,'fire')>.12;if(b.burn>8&&this.rnd()<(cover?.13:.03)||b.wet){b.fire=0;b.wet=0;b.pr=.45;this.dirty=1;this.say('out','Fire put out',{b:b.id});return}
+  if(b.burn%9==0&&this.rnd()<(cover?.05:.2)){const L=[];this.near(b,1,i=>{const c=this.B.get(this.at[i]);if(c&&c!=b&&!c.fire&&c.pr>=1&&c.k!='F'&&c.k!='landing'&&c.k!='pyramid'&&c.k!='well'&&c.k!='basin')L.push(c);return false});if(L.length){const c=L[Math.floor(this.rnd()*L.length)];c.fire=1;c.burn=0}}
+  if(b.burn>70){const{x,z,w,d,k}=b;this.remove(b);for(let j=0;j<d;j++)for(let i=0;i<w;i++)if(w<4)this.put('ruin',x+i,z+j,{pr:1,till:this.t+YEAR/2});this.say('lost',(this.title(b)||'Building')+' burned down',{x,z,big:1})}}
+ douse(b){if(!b.fire||this.money<40)return false;this.money-=40;b.wet=1;return true}
+ pyramid(b){if(b.stage>=5)return;const s=b.stage,need=Math.round([14,16,18,18,14][s]*this.perk('wonder')*(1+.12*(b.era-1)));if(this.stone<need||this.staff<.5||this.money<0){b.stuck=this.stone<need?'stone':this.staff<.5?'crews':'money';return}b.stuck='';this.stone-=need;this.money-=60*ERAS[this.era].cost;b.work=(b.work||0)+1;if(b.work>=5){b.work=0;b.stage++;this.tilesChanged=this.dirty=1;if(b.stage>=5&&this.beaten)b.second=1;if(b.stage>=5)this.say('stage',this.title(b)+(this.beaten?' finished':' finished, the first of its age'),{b:b.id,big:1});else this.say('stage',`${this.title(b)}: stage ${b.stage+1} of 5`,{b:b.id})}}
+
+ // the river rises every year from month 6 to month 9
+ floodStep(){const f=this.flood,m=this.t%YEAR/MONTH;f.now=m>5.5&&m<9.5?Math.sin((m-5.5)/4*Math.PI):0;
+  if(this.t%YEAR==MONTH*3){const r=this.rnd()+(this.city[0].stand<-40?-.22:0);f.next=r<.2?0:r<.82?1:2;if(this.t<YEAR)f.next=1;this.say('river',['The river is low this year. Expect a thin harvest.','The river is rising as it should.','The river is rising fast. Buildings near the bank will flood.'][f.next],{big:f.next!=1})}
+  if(this.t%YEAR==MONTH*7+10){f.last=f.next;this.farm=[.6,1.15,.95][f.next];if(f.next==2){let n=0;for(const b of[...this.B.values()])if(b.k!='F'&&b.k!='H'&&b.k!='landing'&&!PLACE[b.k]?.shore&&bankAt(wx(b.x),wx(b.z))<17&&b.pr>=1){n++;if(b.k in ZONES&&b.lv>1)this.level(b,b.lv-1);else b.pr=.3}if(n)this.say('flooded',`The flood damaged ${n} building${n>1?'s':''}`,{big:1});this.dirty=1}}}
+ monthEnd(){let pop=0,tax=0,food=0,craft=0,stone=0,timber=0,coin=0,visit=0;const mills=[...this.B.values()].filter(b=>b.k=='mill'&&b.pr>=1&&!b.fire),lack=this.lack=this.short();const s=this.staff,E=ERAS[this.era],paid={},P={food:0,water:0,work:0,health:0,safety:0,belief:0,fun:0,tax:0},rich=[.7,.8,.85,.75,.7],season=this.laws.water==2?Math.max(this.farm,.85):this.farm;
+  for(const b of[...this.B.values()]){if(b.k=='ruin'&&this.t>b.till){this.remove(b);continue}if(b.pr<1||b.gone||b.fire)continue;const z=ZONES[b.k],p=PLACE[b.k];
+   if(z){const l=b.lv-1;if(z.pop){pop+=b.pop;tax+=b.pop*(b.k=='E'?2.6+l*.8:rich[l]);const w=b.pop,h=k=>this.cov(b,k)>.12;P.water+=w*(h('water')?1-.12*this.laws.water:.35);P.health+=w*(h('health')?1:this.pop<150?.7:.25)*(1-.35*this.cov(b,'sick'));P.safety+=w*((h('fire')?.5:this.pop<150?.35:.1)+(h('watch')?.5:this.pop<250?.35:.1))*(1-.3*this.cov(b,'crime'));P.belief+=w*(h('belief')?[1,.95,.8][this.laws.faith]:[.3,.6,.3][this.laws.faith]);P.fun+=w*clamp((h('fun')?.55:.1)+this.map.beauty[idx(b.x,b.z)]*.4-this.cov(b,'dirt')*.35-this.cov(b,'traffic')*.3+(this.pop<200?.3:0)-(this.laws.watch==2?.15:0))}
+     if(z.jobs)tax+=this.qty(b,'jobs')*s*(b.k=='C'?1.05:b.k=='W'?.7:.25);if(z.food){const f=.45+.65*Math.max(SOIL[idx(b.x,b.z)],this.cov(b,'water')>.12?.5:0);food+=this.qty(b,'food')*f*season*Math.min(1,s+.25)*this.perk('farm')*(mills.some(c=>Math.hypot(c.x+.5-b.x,c.z+.5-b.z)<PLACE.mill.r+1)?1.25:1)}if(z.make)craft+=this.qty(b,'make')*s*this.perk('craft');if(z.stone)stone+=this.qty(b,'stone')*s*this.perk('stone');if(z.coin)coin+=this.qty(b,'coin')*s*this.perk('harbour')*(.6+.25*this.deals.length)}
+   if(p?.gives){let k=Math.min(1,s+.25);for(const g in p.uses||{})if(this[g]+(g=='timber'?timber:0)<p.uses[g])k=0;if(k){const o=this.yields(b);if(p.uses?.timber)timber-=p.uses.timber*k;timber+=(o.timber||0)*k;craft+=(o.craft||0)*k;stone+=(o.stone||0)*k}}
+   if(z);else if(p?.food)food+=p.food*E.food*Math.min(1,s+.25)*this.perk('fish');else if(p?.coin&&(paid[b.k]=(paid[b.k]||0)+1)<5)coin+=p.coin*E.pop*(this.linked.has(b.id)?2:1)*Math.min(1,s+.25)/paid[b.k];if(b.k=='pyramid'&&b.stage>=5)visit+=30*ERAS[b.era].pop*(b.second?.5:1)}
+  tax*=E.rich;this.pop=pop;const eat=pop*.115;this.foodIn=food;this.foodOut=eat;if(lack.includes('power'))craft*=.5+.5*this.grid.power.ok;this.craftIn=craft;this.stoneIn=stone;this.timberIn=timber;
+  const cap=this.store;this.food=Math.min(cap,this.food+food-eat);const starving=this.food<0;if(starving)this.food=0;const sold=Math.min(this.craft+craft,pop*(this.laws.trade==2?.018:.012)+(this.count.C||0)*.15);this.craft=Math.min(80+cap*.15,this.craft+craft-sold);this.stone=Math.min(Math.max(this.stone,150+cap*.1),this.stone+stone);this.timber=Math.max(0,Math.min(Math.max(this.timber,150+cap*.1),this.timber+timber));
+  const income=tax*this.tax/10+sold*2.2*this.perk('shop')+coin+visit;let trade=0;const shut=this.crisis?.on&&this.hard().shut;this.tradeIn=0;
+  for(const d of[...this.deals]){const c=this.city[d.c];if(c.emb||c.mine||this.laws.trade==2||shut){continue}const give=d.give=='coin'?this.money:this[d.give];if(give<d.gn){d.miss=(d.miss||0)+1;if(d.miss>=3){this.deals.splice(this.deals.indexOf(d),1);c.stand-=18;this.say('trade',`${CITIES[d.c].name} ended the deal: you ran out of ${GOODS[d.give][0].toLowerCase()}`,{big:1,c:d.c})}continue}d.miss=0;
+   if(d.give=='coin')trade-=d.gn;else{this[d.give]-=d.gn;this.tradeIn+=d.give=='craft'?d.gn*2:0}const tn=d.tn*this.perk('trade');if(d.get=='coin')trade+=tn;else this[d.get]=Math.min(this[d.get]+tn,cap+200);c.stand=Math.min(100,c.stand+.5);if(--d.left<=0){this.deals.splice(this.deals.indexOf(d),1);c.stand+=4;this.say('trade',`Your deal with ${CITIES[d.c].name} has run its course`,{c:d.c})}}
+  const wages=pop*(.14+pop/[8200,12500,20000,31000,42000][this.era-1])*E.rich*this.perk('wages');let law=0,cheer=0;for(const k in LAWS){const o=LAWS[k].opts[this.laws[k]];law+=(o.pay||0)*pop*E.rich;cheer+=o.mood||0}if(this.crisis?.on)cheer+=this.hard().mood||0;for(const k of lack)cheer-=9*(1-this.grid[k].ok);const owed=Math.min(this.loan,50*E.cost);this.loan-=owed;if(this.laws.trade==1)law+=20*this.deals.filter(d=>!this.city[d.c].emb&&!this.city[d.c].mine).length;this.up2=this.up+wages;this.net$=income+trade+law-this.up2-owed;this.last={tax:tax*this.tax/10,shops:sold*2.2*this.perk('shop'),harbour:coin,visit,owed,trade,law,up:this.up,wages};this.money+=this.net$;if(this.money<-1500*E.cost)this.money=-1500*E.cost;
+  this.know+=this.know1*(1+pop/1500);const n=pop||1;for(const k in P)P[k]/=n;P.food=starving?.05:this.food<eat*2?.45:1;P.work=clamp(1+Math.min(0,this.work)*2.2);P.tax=clamp(1.15-this.tax*.05);if(!pop)Object.keys(P).forEach(k=>P[k]=.7);this.parts=P;
+  const W={food:.2,water:.13,work:.17,health:.1,safety:.12,belief:.08,fun:.1,tax:.1};let m=0;for(const k in W)m+=W[k]*P[k];if(this.perk('mood')>1)m+=this.perk('mood')/100;m+=cheer/100;if(this.festival>0){m+=.1;this.festival--}this.mood+=((clamp(m)*100)-this.mood)*.35;
+  if(starving)this.say('food','The food has run out',{big:1});
+  if(this.money<0&&!this.debt){this.debt=1;this.say('money','You are in debt. Services will start to close.',{big:1})}if(this.money>=0)this.debt=0;if(this.money<-600*E.cost){const L=[...this.B.values()].filter(b=>PLACE[b.k]&&PLACE[b.k].up>3&&!PLACE[b.k].out&&!['pyramid','bins','granary'].includes(b.k));if(L.length){const b=L.sort((a,b)=>PLACE[b.k].up-PLACE[a.k].up)[0];this.say('money','The council sold your '+this.title(b).toLowerCase(),{big:1});this.money+=PLACE[b.k].cost*.7;this.remove(b)}}
+  // sickness, when a crowded city has no healers
+  if(pop>350&&P.health<.55&&this.rnd()<.05){let n=0;for(const b of this.B.values())if(b.pop&&this.cov(b,'health')<=.12&&this.cov(b,'sick')>.1){n+=b.pop*.22;b.pop*=.78}this.say('sick',`Sickness took ${Math.round(n)} people in homes without a healer`,{big:1})}
+  const near=['water','learn','health','power','transit','bins','uni','hospital'],mean=['crime','sick','traffic','dirt'],o=Object.fromEntries([...near,...mean].map(k=>[k,0]));let hn=0,fr=0,fa=0;for(const b of this.B.values())if(ZONES[b.k]&&b.k!='F'&&b.k!='Q'&&!b.gone){if(!b.keep){fa++;fr+=b.era==this.era}if(b.pop){hn+=b.pop;for(const k of near)if(this.cov(b,k)>.12)o[k]+=b.pop;for(const k of mean)o[k]+=b.pop*Math.min(1,this.cov(b,k))}}for(const k in o)o[k]/=hn||1;if(!pop)o.crime=1;o.fresh=fr/(fa||1);this.stat=o;
+  for(const k in PLACE){const a=PLACE[k].at||0;if(!(PLACE[k].from>this.era)&&a>this.best&&a<=pop)this.say('open',`${PLACE[k].name}: you can build one now`,{big:1,k})}this.best=Math.max(this.best,pop);
+  if(!this.done&&this.goals().every(g=>g[3]>=1)){this.done=1;this.say('era','All six goals are met',{big:1})}
+  this.neighbours();this.trouble();this.election();if(this.t%YEAR==0||this.history.length<4)this.history.push(Math.round(pop))}
+ season(){for(let q=0;q<QN*QN;q++){const v=this.score(q),o=this.trend[q];if(v||o)this.trend[q]=[v,o?.[0]??v,o?.[1]??v]}
+  if(!this.petitions.length&&this.pop>90&&this.t>=(this.nextPet||0)){this.petition();this.nextPet=this.t+YEAR*1.25}}
+ yearEnd(){for(const c of this.city){c.pop*=1+.05+this.rnd()*.08;if(c.emb||c.mine)c.pop*=.95;if(!c.met)continue;c.wonder=Math.min(100,c.wonder+2+this.rnd()*5);const w=this.wonder();if(c.wonder>=100&&!this.beaten&&!(w?.stage>=5)){this.beaten=c.id+1;this.say('race',`${CITIES[c.id].name} finished its wonder before you`,{c:c.id})}}if((this.t-this.et)%(YEAR*4)==0&&this.t>this.et)this.remember()}
+
+ // ---- neighbours
+ neighbours(){for(const c of this.city){const C=CITIES[c.id];if(!c.met){if(this.pop>=C.opens&&C.opens){c.met=1;this.say('meet',`Envoys from ${C.name} have arrived`,{big:1,c:c.id})}continue}
+   c.stand+=c.stand>0?-.12:.1;c.stand+=this.laws.trade==1?-.3:this.laws.trade==2?-.6:0;if(c.id==1){let d=0;for(let x=0;x<N;x+=3)for(let z=0;z<N;z+=3)if(LAND[idx(x,z)]<2)d+=this.map.dirt[idx(x,z)];if(d>6){c.stand-=.6;c.why='Your workshops are dirtying the river'}}
+   if(c.mine){c.stand-=.4;c.mine--;if(!c.mine)this.say('trade',`Your embargo on ${C.name} has ended`,{c:c.id})}
+   if(c.emb){if(--c.emb<=0){c.stand=Math.max(c.stand,-20);this.say('trade',`${C.name} is trading with you again`,{c:c.id,big:1})}}
+   else if(c.stand<-35){if(!c.warn){c.warn=4;this.say('embargo',`${C.name} threatens an embargo. You have 3 months to put it right.`,{c:c.id,big:1})}else if(--c.warn==1){c.warn=0;c.emb=18;this.say('embargo',`${C.name} has stopped all trade with you`,{c:c.id,big:1})}}else c.warn=0}}
+ worth(c,g){const C=CITIES[c];return GOODS[g][1]*(g==C.wants?1.5:g==C.has?.62:1)}
+ judge(c,give,gn,get,tn){const s=this.city[c].stand;if(give==get||!gn||!tn)return 0;return this.worth(c,give)*gn/(this.worth(c,get)*tn)*(1+s/220)}
+ offer(c,give,gn,get,tn){const q=this.city[c];if(this.laws.trade==2)return'Your own law keeps trade closed';if(q.emb||q.mine||!q.met)return'No trade while the embargo lasts';if(this.judge(c,give,gn,get,tn)<1)return'They turned it down';if(this.deals.filter(d=>d.c==c).length>1)return'You already have two deals with them';this.deals.push({c,give,gn,get,tn,left:24});q.stand=Math.min(100,q.stand+5);return''}
+ breakDeal(d){this.deals.splice(this.deals.indexOf(d),1);this.city[d.c].stand-=22;this.city[d.c].why='You broke a deal'}
+ gift(c){if(this.money<200)return false;this.money-=200;this.city[c].stand=Math.min(100,this.city[c].stand+16);this.city[c].why='You sent a gift';return true}
+ embargo(c){const q=this.city[c];if(q.mine){q.mine=0;return}q.mine=24;q.stand-=25;q.why='You stopped trading with them';for(const o of this.city)if(o!=q&&o.met)o.stand+=(o.id+c)%2?3:-3}
+ smuggle(c){if(this.money<120)return'Not enough money';this.money-=120;const g=CITIES[c].has;if(this.rnd()<.3){this.city[c].stand-=10;this.city[c].emb+=4;return'Caught. The embargo runs 4 months longer.'}this[g]=Math.min(this[g]+(g=='food'?90:g=='craft'?35:16),this.store+200);return`${GOODS[g][0]} came in by night`}
+ lean(c){const f=this.city.find(o=>o.id!=c&&o.met&&o.stand>35&&!o.emb);if(!f)return'You need a friend with standing above 35';f.stand-=12;const q=this.city[c];q.stand+=18;q.emb=Math.max(0,q.emb-8);if(!q.emb)q.stand=Math.max(q.stand,-20);return`${CITIES[f.id].name} spoke up for you`}
+ feast(){if(this.money<300||this.food<60||this.festival>0)return false;this.money-=300;this.food-=60;this.festival=6;this.city.forEach(c=>c.met&&(c.stand+=3));return true}
+ study(k){const I=IDEAS[k];if(this.know<I.cost||I.from>this.era||this.ideas.includes(k))return false;this.know-=I.cost;this.ideas.push(k);if(k=='irrig')remap(1);return true}
+
+ // ---- petitions: people ask, and someone else usually minds
+ petition(){const o=[],B=[...this.B.values()],homes=B.filter(b=>b.k=='R'&&b.pop>2),pick=a=>a[Math.floor(this.rnd()*a.length)],lack=k=>homes.filter(b=>this.cov(b,k)<=.12);if(!homes.length)return;
+  const add=(id,b)=>{if(!(this.asked[id]>this.t))o.push({id,b:b?.id,x:b?.x,z:b?.z})};
+  const w=B.find(b=>b.k=='W'&&bankAt(wx(b.x),wx(b.z))<30);if(w)add('kiln',w);if(this.tax>10)add('tax');if(this.tax<8&&this.pop>300)add('spend');if(lack('belief').length>4)add('shrine',pick(lack('belief')));if(lack('water').length>4)add('water',pick(lack('water')));if(this.pop>200&&lack('health').length>5)add('healer',pick(lack('health')));if(this.food<this.store*.35)add('ration');if(this.craft>30)add('feastday');if(this.city[3].met&&this.pop>300)add('scholar');if(this.pop>250)add('widow',pick(homes));if(this.city[0].met&&this.food>150)add('merou');if(this.city[2].met)add('varn');if(this.pop>400)add('night',pick(homes));if(this.pop>150)add('dog',pick(homes));
+  if(this.era>2)for(let i=o.length;i--;)if(['ration','feastday','scholar','widow','night','water'].includes(o[i].id))o.splice(i,1);for(const k in ASK)if(this.era>=ASK[k][0]&&this.era<=ASK[k][1]&&(k!='plane'||this.count.airport))add(k,pick(homes));
+  if(!o.length)return;const p=pick(o);p.until=this.t+YEAR*2;p.a=Math.floor(this.rnd()*12);p.c=Math.floor(this.rnd()*11);if(p.c>=p.a)p.c++;this.asked[p.id]=this.t+YEAR*2.5;this.petitions.push(p);this.say('petition','A petition',{p:p.id})}
+ cloud(){this.petitions=this.petitions.filter(p=>p.until>this.t)}
+ answer(p,yes){this.petitions=this.petitions.filter(q=>q!=p);const b=this.B.get(p.b),pay=n=>this.money-=n,mood=n=>this.mood=clamp(this.mood+n,0,100),st=(c,n)=>this.city[c].stand=clamp(this.city[c].stand+n,-100,100);
+  if(ASK[p.id]){const f=ASK[p.id][yes?3:4];pay(-(f.money||0));mood(f.mood||0);this.know+=f.know||0;this.craft=Math.max(0,this.craft+(f.craft||0));if(f.stand)for(const c of this.city)c.met&&st(c.id,f.stand);return}
+  ({kiln:()=>yes?(pay(150),b&&this.remove(b),b&&(this.zone[idx(b.x,b.z)]=0),mood(4),this.city[1].met&&st(1,8)):mood(-3),tax:()=>yes?(this.tax=9,mood(6)):mood(-5),spend:()=>yes?(pay(250),mood(5)):0,shrine:()=>yes?mood(3):mood(-3),water:()=>yes?mood(3):mood(-3),healer:()=>yes?mood(3):mood(-4),ration:()=>yes?(this.food+=70,mood(-4)):0,feastday:()=>yes?(this.craft-=20,mood(7)):mood(-2),scholar:()=>yes?(st(3,14),this.know=Math.max(0,this.know-15)):(st(3,-8),this.know+=5),widow:()=>yes?(pay(80),mood(3)):mood(-2),merou:()=>yes?(this.food-=60,st(0,18)):st(0,-10),varn:()=>yes?(pay(120),st(2,16)):st(2,-7),night:()=>yes?(pay(90),mood(3)):mood(-2),dog:()=>yes?(pay(20),mood(2)):mood(-1)})[p.id]();if(yes&&['shrine','water','healer'].includes(p.id))return{shrine:'shrine',water:'well',healer:'healer'}[p.id]}
+
+ save(){const o={};for(const k of['nation','era','seed','t','money','tax','nid','food','craft','stone','timber','know','mood','parts','pop','flood','farm','deals','petitions','asked','ideas','festival','history','done','debt','tradeIn','city','gate','br','foodIn','foodOut','craftIn','stoneIn','timberIn','start','last','net$','laws','trend','stat','best','news','nextPet','et','legacy','past','crisis','hit','beaten','loan','mandate'])o[k]=this[k];return JSON.stringify({v:2,n:N,...o,heap:this.stone,...landSave(),road:pack(this.road),zone:pack(this.zone),dens:pack(this.dens),track:pack(this.track),wire:pack(this.wire),pipe:pack(this.pipe),B:[...this.B.values()]})}
+ load(s){const o=typeof s=='string'?JSON.parse(s):s;const wide=!o.n;if(wide)widen(o);const{B,road,zone,dens,track,wire,pipe,land,ed,plant,stone:rocks,v,n,...r}=o;setLand(land||{kind:'valley'},ed,plant,v>1?rocks:null,r.ideas.includes('irrig'));r.nation??='egypt';r.era??=1;r.et??=0;r.legacy??=[];r.laws={...noLaws(),...r.laws};for(const b of B)b.era??=1;dress(r.nation,r.era);if(v<2)r.stone=rocks;else r.stone=o.heap;Object.assign(this,{trend:{},stat:{},best:r.pop||0,past:[],crisis:null,hit:[],beaten:0,loan:0,mandate:0},r,{wire:wire?un(wire):new Uint8Array(N*N),pipe:pipe?un(pipe):new Uint8Array(N*N),track:track?un(track):new Uint8Array(N*N),road:un(road),zone:un(zone),dens:un(dens),B:new Map(B.map(b=>[b.id,b])),at:new Int32Array(N*N)});for(const b of B)for(let j=0;j<b.d;j++)for(let i=0;i<b.w;i++)this.at[idx(b.x+i,b.z+j)]=b.id;for(const i of this.adrift([...this.road.keys()].filter(i=>this.road[i]&&LAND[i]==0),1,1))this.road[i]=0;if(wide)this.onward();this.staff=1;this.work=0;this.refresh();this.demand()}
+ // track that ran off the edge of a first map carries on to the edge of the big one
+ onward(){const a=(N-80)/2,b=a+79;for(let i=0;i<N*N;i++){const x=i%N,z=i/N|0;if(!this.track[i]||x!=a&&x!=b&&z!=a&&z!=b)continue;const P=new Map([[i,-1]]),q=[i],out=j=>j%N<a||j%N>b||(j/N|0)<a||(j/N|0)>b;for(let h=0;h<q.length;h++){const c=q[h],u=c%N,v=c/N|0;if(!u||!v||u==N-1||v==N-1){for(let j=c;j>=0;j=P.get(j))this.track[j]=1;break}for(const j of[c-1,c+1,c-N,c+N])if(!P.has(j)&&out(j)&&this.trackOk(j)){P.set(j,c);q.push(j)}}}}
+}
+export const IDEAS={irrig:{name:'Long canals',cost:40,say:'Good soil reaches further from the river'},plough:{name:'Ox plough',cost:70,say:'Fields give a fifth more food',perk:{farm:1.2}},...NEWIDEAS};
