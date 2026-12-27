@@ -1,0 +1,70 @@
+// The land: six kinds, sliders, and whatever the player digs or piles up. Heights in metres, 0 is dry flat ground, water stands at about -1.
+export const N=240,TILE=6,HALF=N*TILE/2;
+export const wx=i=>(i+.5)*TILE-HALF,idx=(x,z)=>z*N+x,inside=(x,z)=>x>=0&&z>=0&&x<N&&z<N;
+const clamp=(v,a=0,b=1)=>Math.min(b,Math.max(a,v)),smooth=(v,a,b)=>{const t=clamp((v-a)/(b-a));return t*t*(3-2*t)},{sin,cos,abs,hypot,max,min,PI}=Math;
+export const LANDS={valley:{name:'River valley',say:'Rich dark soil along both banks. The river floods.'},delta:{name:'Delta',say:'Three branches with good soil between them. Plan for bridges.'},bay:{name:'Sea bay',say:'A long coast with one side open to the sea.'},islands:{name:'Islands',say:'A chain of islands, large and small. Plan for bridges.'},lake:{name:'Mountain lake',say:'One great lake with islands in it, and hills all round.'},plains:{name:'Open plains',say:'A small river, scattered ponds and room to spread.'}};
+export let land={v:3,kind:'valley',water:.5,hills:0,trees:.5,seed:4};
+export const LAND=new Uint8Array(N*N),SOIL=new Float32Array(N*N),SLOPE=new Float32Array(N*N),BANK=new Float32Array(N*N),VALUE=new Float32Array(N*N);   // LAND: 0 water, 1 shore, 2 ground, 3 rock. SOIL: 0 to 1. SLOPE: metres from lowest to highest corner
+export const ED=new Float32Array((N+1)*(N+1)),PLANT=new Uint8Array(N*N),STONE=new Uint8Array(N*N);  // the player's changes: height at each corner, 1 trees planted or 2 cleared, 1 rock laid
+const near=new Float32Array(N*N).fill(1e9);let touched=false,shape;
+const ridge=x=>-150-16*sin(x*.021)-9*sin(x*.053+1);
+// The first maps were 80 tiles across. A city saved on one now sits in the middle of a big map: OLD is half its width, and its own ground hasn't changed
+const OLD=240;
+// each kind gives: chan, the channel boats follow from edge to edge; sd, metres from the water's edge (below 0 is water); rock
+const KIND1={
+ valley:(w)=>{const R=11+20*w,c=x=>96+12*sin(x*.016+.6)+4*sin(x*.047);return{chan:c,sd:(x,z)=>abs(z-c(x))-R,rock:(x,z)=>z<ridge(x)}},
+ delta:(w,s)=>{const R=8+11*w,c=x=>70+10*sin(x*.017+s),o=x=>72*smooth(x,-150,60),q=(x,z,k)=>abs(z-c(x)-k*o(x)-9*sin(x*.03+k*2)*smooth(x,-120,0))-R*(k?.8:1);return{chan:x=>c(x)+9*sin(x*.03)*smooth(x,-120,0),sd:(x,z)=>min(q(x,z,0),q(x,z,1),q(x,z,-1)),rock:(x,z)=>z<ridge(x)-8}},
+ bay:(w,s)=>{const c=x=>130-70*w-34*cos(x*.011)+13*sin(x*.031+s)+6*sin(x*.07);return{chan:x=>c(x)+62-14*sin(x*.031+s),sd:(x,z)=>c(x)-z,rock:(x,z)=>z<ridge(x)}},
+ islands:(w,s)=>{const L=[[-10,-62,196-50*w,118-26*w],[-172,176,62,42],[70,196,88,40],[200,120,40,46],[-226,40,30,52]];return{chan:x=>104+8*sin(x*.02),sd:(x,z)=>{let m=-90;for(const[a,b,p,q]of L){const u=(x-a)/p,v=(z-b)/q,r=hypot(u,v),t=Math.atan2(v,u);m=max(m,(1-r+.07*sin(t*3+s)+.05*sin(t*5+a))*min(p,q))}return min(m,abs(z-104-8*sin(x*.02))-24)},rock:(x,z)=>z<-104-10*sin(x*.05)&&abs(x)<130}},
+ lake:(w,s)=>{const c=x=>46+12*sin(x*.013+s);return{chan:c,sd:(x,z)=>{const u=(x-24)/(92+80*w),v=(z-46)/(48+48*w),r=hypot(u,v),t=Math.atan2(v,u);return min((r-1+.06*sin(t*3+s)+.04*sin(t*5))*(60+50*w),abs(z-c(x))-13)},rock:(x,z)=>z<ridge(x)-6}},
+ plains:(w,s)=>{const c=x=>112+22*sin(x*.013+s)+7*sin(x*.041);return{chan:c,sd:(x,z)=>abs(z-c(x))-(8+9*w),rock:(x,z)=>z<ridge(x)-22}}};
+// the big maps. A field of noise, its value over its steepness, gives metres to its edge
+const h2=(i,j)=>{let t=Math.imul(i^0x9E3779B9,0x85EBCA6B)^Math.imul(j+77,0xC2B2AE35);t^=t>>>15;t=Math.imul(t,0x2C1B3C6D);return((t^t>>>13)>>>0)/2147483648-1};
+const val=(x,z,k)=>{const i=Math.floor(x),j=Math.floor(z),u=x-i,v=z-j,a=u*u*(3-2*u),b=v*v*(3-2*v);return(h2(i+k*57,j)*(1-a)+h2(i+1+k*57,j)*a)*(1-b)+(h2(i+k*57,j+1)*(1-a)+h2(i+1+k*57,j+1)*a)*b};
+const noise=(X,Z,size,k)=>{const x=(X*.82+Z*.57)/size,z=(Z*.82-X*.57)/size;return val(x,z,k)*.68+val(x*2.1+9,z*2.1-4,k+3)*.24+val(x*4.7-3,z*4.7+5,k+5)*.08};
+const band=(c,p,R)=>{const g=(c(p[0]+4)-c(p[0]-4))/8;return abs(p[1]-c(p[0]))/hypot(1,g)-R},mid=(x,z,r)=>1-smooth(hypot(x,z-10),r,r+130);     // mid keeps the middle clear for the first streets
+const plateau=(x,z)=>noise(x,z,205,land.seed+97)+.12*noise(x,z,38,land.seed+99)-mid(x,z,150)*.8-.3+.42*(land.cliffs??.5);       // above 0 is high ground with cliffs round it. No ponds up there
+const ponds=(x,z,s,n)=>(noise(x,z,150,s)+n+mid(x,z,170)*.6+(land.v>2?2*smooth(plateau(x,z),-.12,.02):0))*120;
+const isles=(x,z,s,n)=>(noise(x,z,135,s+11)-n)*125;
+const peaks=(x,z,s)=>noise(x,z,250,s+23)-mid(x,z,130)*.7;            // above .24 is rock, and it climbs from .32
+const KIND2={
+ valley:(w,s)=>{const R=17+20*w,c=x=>100+62*(sin(x*.0062+s)-sin(s))+20*sin(x*.019+s*2)+7*sin(x*.05),t=z=>-250+60*sin(z*.0085+s)+16*sin(z*.026),u=z=>290+70*sin(z*.0075+s*3)+14*sin(z*.03),q=5+6*w;return{chan:c,sd:(x,z)=>{const d=z-c(x);return min(band(c,[x,z],R),d<20?band(t,[z,x],q):1e3,d>-20||abs(x)>560?band(u,[z,x],q):1e3,ponds(x,z,s,.74-.14*w))},rock:(x,z)=>peaks(x,z,s)>.24}},
+ delta:(w,s)=>{const R=11+10*w,c=x=>90+26*sin(x*.0078+s)+9*sin(x*.03),arm=k=>x=>c(x)+k*(150*smooth(x,-420,320)+70)*smooth(x,-520,-120)+24*sin(x*.013+k*2+s)*smooth(x,-480,-160),A=[-3,-2,-1,1,2].map(arm);return{chan:c,sd:(x,z)=>{let m=band(c,[x,z],R*1.25);for(const a of A)m=min(m,band(a,[x,z],R*.75));return min(m,ponds(x,z,s,.8-.1*w))},rock:(x,z)=>peaks(x,z,s)-smooth(x,60,260)*.3>.24}},
+ bay:(w,s)=>{const c=x=>205-70*w-85*cos(x*.0062)+34*sin(x*.0135+s)+13*sin(x*.034+s)+5*sin(x*.08),h=x=>c(x)+80+26*sin(x*.01),r=z=>-300+70*sin(z*.009+s)+14*sin(z*.03);return{chan:h,sd:(x,z)=>{const L=min((c(x)-z)*.8,z<c(x)+15?band(r,[z,x],8+6*w):1e3,z<c(x)-90?ponds(x,z,s,.78):1e3);return max(L,min(isles(x,z,s,.12+.12*w),abs(z-h(x))-34,z-c(x)-40))},rock:(x,z)=>peaks(x,z,s)>.24}},
+ islands:(w,s)=>{const c=x=>132+30*sin(x*.0085+s)+8*sin(x*.03);return{chan:c,sd:(x,z)=>{const u=(x+20)/(290-60*w),v=(z+55)/(170-30*w),r=hypot(u,v),t=Math.atan2(v,u),big=(1-r+.09*sin(t*3+s)+.06*sin(t*7+s*2))*150;return min(max(big,isles(x,z,s,.02+.2*w),-70),abs(z-c(x))-30)},rock:(x,z)=>peaks(x,z,s)>.2}},
+ lake:(w,s)=>{const c=x=>112+40*(sin(x*.0065+s)-sin(s))+8*sin(x*.03);return{chan:c,sd:(x,z)=>{const u=(x-40)/(270+150*w),v=(z-175)/(95+70*w),r=hypot(u,v),t=Math.atan2(v,u),L=(r-1+.07*sin(t*3+s)+.05*sin(t*5+s*2))*(110+60*w);return min(max(L,min(isles(x,z,s,.3),abs(z-c(x))-30)),band(c,[x,z],17),ponds(x,z,s,.7-.12*w))},rock:(x,z)=>peaks(x,z,s)>.18}},
+ plains:(w,s)=>{const c=x=>120+72*(sin(x*.0068+s)-sin(s))+16*sin(x*.021+s*2);return{chan:c,sd:(x,z)=>min(band(c,[x,z],10+9*w),ponds(x,z,s,.8-.2*w)),rock:(x,z)=>peaks(x,z,s)>.36}}};
+const far=(x,z)=>smooth(max(abs(x),abs(z)),OLD+8,OLD+110);
+const old=(k,w,s)=>{const a=KIND1[k](w,s),b=KIND2[k](w,s),sea=k=='bay'||k=='islands';return{chan:a.chan,sd:(x,z)=>{const d=a.sd(x,z),f=far(x,z);if(!f)return d;return sea?max(d,min(isles(x,z,s,.08)-(1-f)*300,abs(z-a.chan(x))-34)):min(d,ponds(x,z,s,.7-.14*w)+(1-f)*300)},rock:(x,z)=>far(x,z)>.35+.3*noise(x,z,70,s+5)?b.rock(x,z):a.rock(x,z)}};
+const swell=(x,z)=>{const s=land.seed,n=noise(x,z,170,s+31)-mid(x,z,80)*.35,m=peaks(x,z,s);return(44*max(0,n-.02)**1.25+2.6*max(0,sin(x*.03+s)*sin(z*.034)))*land.hills+(land.kind=='plains'&&land.v>1?20:46)*(.55+.6*land.hills)*max(0,m-.32)};
+const hill=(x,z)=>{const s=land.seed;return max(0,sin(x*.017+s)*cos(z*.02-s*.7)+.55*sin(x*.036+z*.029+s*1.7)-.05)};
+export const riverZ=x=>shape.chan(x);
+// tall country: ridges that rise away from the water, highest beyond the edge of the map
+const crag=(x,z)=>{const s=land.seed,a=1-abs(noise(x,z,210,s+71)),b=1-abs(noise(x,z,88,s+77));const c=1-abs(noise(x,z,41,s+79));return a*a*.60+b*b*.27+c*c*.13};
+const tall=(x,z,b)=>{if(land.v<3)return 0;const e=max(abs(x),abs(z)),k=smooth(b,30,150),out=smooth(e,HALF-210,HALF+45)*(1-smooth(e,HALF+95,HALF+235)*.9),inn=max(0,peaks(x,z,land.seed)-.2);return k*(.25+.75*min(1,land.hills*1.6))*(out*(12+120*crag(x,z)**2.6)*(.25+.75*smooth(noise(x,z,300,land.seed+83),-.4,.3))+inn*105*crag(x,z)+5*max(0,noise(x,z,120,land.seed+91)-mid(x,z,110)))};
+// cliffs: flat-topped high ground with a sheer edge, sometimes right on the water. The land in kind LANDS says how many
+const cliff=(x,z,b)=>{if(land.v<3||b<9)return 0;const s=land.seed,c=land.cliffs??.5,t=plateau(x,z);if(t<0)return 0;return smooth(b,9,20)*(.6+1.6*c)*(smooth(t,0,.075)*(15+8*noise(x,z,320,s+101))+smooth(t,.22,.3)*15)};
+const natural=(x,z,b=shape.sd(x,z))=>{let y=b>30?0:b>0?-1.05*(1-b/30)**1.5:max(-3.2,-1.05+b*.42);if(b>24){const f=max(0,max(abs(x),abs(z))-HALF-6),k=smooth(b,24,85);const o=land.v>1?1:far(x,z);if(land.hills&&o<1)y+=hill(x,z)*13*land.hills*k*(1-o);if(o)y+=swell(x,z)*k*o;if(f)y+=min(1,f/90)*k*max(0,9+9*sin(x*.021+z*.013)+5*sin(x*.05-z*.03))*(z<-HALF?2.1:.8);y+=tall(x,z,b)}return y+cliff(x,z,b)};
+const edit=(x,z)=>{const u=clamp((x+HALF)/TILE,0,N-1e-6),v=clamp((z+HALF)/TILE,0,N-1e-6),i=u|0,j=v|0,a=u-i,b=v-j,k=j*(N+1)+i;return(ED[k]*(1-a)+ED[k+1]*a)*(1-b)+(ED[k+N+1]*(1-a)+ED[k+N+2]*a)*b};
+const inMap=(x,z)=>abs(x)<HALF&&abs(z)<HALF;
+// height, metres from the water and rock at one point, for the picture of the ground
+export const ground=(x,z)=>{const b=shape.sd(x,z),e=touched&&inMap(x,z);return[natural(x,z,b)+(e?edit(x,z):0),e?bankAt(x,z):b,rocky(x,z)?1:0]};
+export const groundY=(x,z)=>natural(x,z)+(touched&&inMap(x,z)?edit(x,z):0);
+// metres from the nearest water's edge, below 0 in the water
+export const bankAt=(x,z)=>{const b=shape.sd(x,z);if(!touched||!inMap(x,z))return b;const e=edit(x,z),q=near[((z+HALF)/TILE|0)*N+((x+HALF)/TILE|0)];if(abs(e)<.02)return b<0?b:min(b,q);const y=natural(x,z)+e;return y<-1.05?(y+1.05)/.42:y<0?min(30*(1-(y/-1.05)**(2/3)),max(.5,q)):max(6.5,min(max(b,8),q))};
+export const rocky=(x,z)=>shape.rock(x,z)||touched&&inMap(x,z)&&STONE[((z+HALF)/TILE|0)*N+((x+HALF)/TILE|0)]>0;
+export const forest=(x,z)=>clamp(.5+.5*sin(x*.031+land.seed)*cos(z*.027+land.seed*2)+.3*sin(x*.09+z*.07));
+export const grove=(x,z)=>clamp((noise(x,z,95,land.seed+61)+.2-mid(x,z,30)*.35)*3.6);
+// works out the tiles again after any change. more: the Long canals idea
+export function remap(more){touched=ED.some(v=>v)||STONE.some(v=>v);near.fill(1e9);if(touched)for(let i=0;i<N*N;i++){if(!ED[i+(i/N|0)]&&!ED[i+(i/N|0)+1]&&!ED[i+(i/N|0)+N+1]&&!ED[i+(i/N|0)+N+2])continue;const x=wx(i%N),z=wx(i/N|0);if(shape.sd(x,z)<0||groundY(x,z)>=-1.05)continue;for(let b=-12;b<=12;b++)for(let a=-12;a<=12;a++){const u=i%N+a,v=(i/N|0)+b;if(inside(u,v)){const j=idx(u,v),d=max(0,hypot(a,b)*TILE-3);if(d<near[j])near[j]=d}}}
+ for(let z=0;z<N;z++)for(let x=0;x<N;x++){const i=idx(x,z),X=wx(x),Z=wx(z),b=BANK[i]=bankAt(X,Z);LAND[i]=b<0?0:b<6?1:rocky(X,Z)?3:2;SOIL[i]=b<0?0:clamp(1.15-b/62);VALUE[i]=.18+.2*clamp(1-b/60);if(more&&SOIL[i])SOIL[i]=min(1,SOIL[i]+.15);const c=[-3,3].flatMap(u=>[-3,3].map(v=>max(-1,groundY(X+u,Z+v))));SLOPE[i]=max(...c)-min(...c)}}
+export function setLand(l,ed,plant,stone,more){land={water:.5,hills:0,trees:.5,seed:4,...l};shape=(land.v>1?KIND2[land.kind]:(w,s)=>old(land.kind,w,s))(land.water,land.seed);ED.fill(0);PLANT.fill(0);STONE.fill(0);if(ed)for(const[i,v]of ed)ED[i]=v;if(plant)for(const[i,v]of plant)PLANT[i]=v;if(stone)for(const i of stone)STONE[i]=1;remap(more)}
+export const landSave=()=>({land,ed:[...ED].flatMap((v,i)=>v?[[i,Math.round(v*100)/100]]:[]),plant:[...PLANT].flatMap((v,i)=>v?[[i,v]]:[]),stone:[...STONE].flatMap((v,i)=>v?[i]:[])});
+// one dab of the brush. busy(tile) says what mustn't move. Returns metres moved, for the price
+export const STEEP=1.9,BRUSH={raise:'Raise',lower:'Lower',level:'Level',smooth:'Smooth',cliff:'Cliff',water:'Water',trees:'Trees',rock:'Rock'};
+export function dab(tool,tx,tz,r,busy,ref,high=10){let moved=0,tiles=0;const held=k=>{const x=k%(N+1),z=k/(N+1)|0;for(const[a,b]of[[0,0],[-1,0],[0,-1],[-1,-1]])if(inside(x+a,z+b)&&busy(idx(x+a,z+b)))return true;return false};
+ if(tool=='trees'||tool=='rock'){for(let z=Math.ceil(tz-r);z<=tz+r;z++)for(let x=Math.ceil(tx-r);x<=tx+r;x++){if(!inside(x,z)||hypot(x-tx,z-tz)>r+.3)continue;const i=idx(x,z);if(busy(i)||LAND[i]<1)continue;if(tool=='trees'?PLANT[i]!=1:LAND[i]==2){if(tool=='trees')PLANT[i]=1;else STONE[i]=1;tiles++}}return{moved:0,tiles}}
+ for(let z=max(2,Math.floor(tz-r));z<=min(N-2,tz+r+2);z++)for(let x=max(2,Math.floor(tx-r));x<=min(N-2,tx+r+2);x++){const d=hypot(x-tx-.5,z-tz-.5)/(r+1);if(d>=1)continue;const k=z*(N+1)+x;if(held(k))continue;const X=x*TILE-HALF,Z=z*TILE-HALF,n=natural(X,Z),y=n+ED[k],f=smooth(1-d,0,.75);const Y=(a,b)=>natural(X+a*TILE,Z+b*TILE)+ED[k+a+b*(N+1)];let t=tool=='smooth'?y+((Y(1,0)+Y(-1,0)+Y(0,1)+Y(0,-1))/4-y)*f:tool=='cliff'?(d<.82?max(y,ref+high):y):tool=='raise'?y+high*.11*f:tool=='lower'?y-high*.11*f:tool=='level'?y+(ref-y)*min(1,f*1.5):y+(-2.7-y)*(d<.72?1:.45);t=clamp(t,-3.4,max(y,130));
+  if(abs(Z-shape.chan(X))<15&&t>-2.4&&t>y)continue;          // boats keep their channel
+  if(abs(t-y)<.01)continue;ED[k]=t-n;if(!ED[k])ED[k]=1e-6;moved+=abs(t-y)}return{moved,tiles}}
+setLand(land);
