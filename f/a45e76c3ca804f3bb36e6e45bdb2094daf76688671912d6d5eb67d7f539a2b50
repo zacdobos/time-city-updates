@@ -1,0 +1,46 @@
+// Lessons, taught in the player's own city by someone who lives there. A step waits until done() is true. Without one it moves on once the page it opened is shut.
+// k is what game.js lends: pages, tools and heatmaps to open. at: where the ring goes. from: what to remember when the step starts. skip: not yet in this age
+import {ZKEY} from './sim.js';
+// plots of one kind that a road reaches
+const reach=(S,i)=>S.reach({x:i%240,z:i/240|0,w:1,d:1}),count=(S,key)=>{const id=ZKEY.indexOf(key);let n=0;S.zone.forEach((z,i)=>{if(z==id&&reach(S,i))n++});return n},gx=S=>S.gate%240,gz=S=>S.gate/240|0;
+const spot=(x,z)=>(S,k)=>({x:k.wx(gx(S)+x),z:k.wx(gz(S)+z)}),zone=(key,n)=>({act:(S,k)=>k.setTool({type:'zone',key,dens:0}),done:S=>count(S,key)>=n});
+// the best empty farmland a road reaches
+const field=(S,k)=>{let b=null,m=-1;for(let z=-16;z<0;z++)for(let x=-16;x<=16;x++){const X=gx(S)+x,Z=gz(S)+z,i=k.idx(X,Z);if(X<1||Z<1||X>238||k.LAND[i]<2||S.road[i]||S.zone[i]||S.at[i]||!reach(S,i))continue;const v=k.SOIL[i]-Math.hypot(x,z)*.012;if(v>m){m=v;b={x:k.wx(X),z:k.wx(Z)}}}return b};
+const homes=S=>[...S.B.values()].filter(b=>(b.k=='R'||b.k=='E')&&b.pr>=1&&!b.gone);
+export const LESSONS=[
+ {name:'The first street',say:'Homes, water and food',pic:'R2_1',face:3,steps:[
+  {title:S=>`Welcome to ${esc(S.name)}`,say:(S,k)=>`I’m ${k.NAME(3)}. Drag to move around and pinch to zoom. Two fingers turn and tilt the view.`},
+  {title:()=>'Make the road longer',say:()=>'It starts at the landing, where people arrive. Pull from the far end, then press Build.',go:'Road',at:spot(0,-8),act:(S,k)=>k.setTool({type:'road'}),from:S=>S.road.reduce((n,r)=>n+!!r,0),done:(S,n)=>S.road.reduce((n,r)=>n+!!r,0)>=n+5},
+  {title:()=>'Paint some homes',say:()=>'People settle within two plots of a road. Pull along both sides of this one.',go:'Homes',at:spot(0,-6),...zone('R',8)},
+  {title:(S,k)=>`Build a ${k.lc(k.PLACE.well.name)}`,say:()=>'Nobody settles without clean water. Put it close to the homes.',go:'Build',at:spot(2,-6),act:(S,k)=>k.setTool({type:'place',k:'well'}),done:S=>S.count.well>0},
+  {title:()=>'Grow some food',say:()=>'The dark soil by the river feeds the most people. It has to be near a road too.',go:'Farmland',at:field,...zone('F',8)},
+  {title:()=>'Give people work',say:()=>'Workshops need plenty of hands. They smoke, so leave a gap between them and the homes.',go:'Workshops',at:spot(5,-9),...zone('W',3)},
+  {title:()=>'Open a market',say:()=>'Shops pay tax, and homes near them improve.',go:'Shops',at:spot(-2,-8),...zone('C',2)},
+  {title:()=>'Let people move in',say:()=>'Speed time up and watch the street fill. I’ll wait until 40 people live here.',go:'Speed up',look:spot(0,-7),act:(S,k)=>k.fast(),done:S=>S.pop>=40},
+  {title:()=>'That’s a village',say:()=>'The card down here always shows a good next step. There are more lessons under City.',go:'Finish'}]},
+ {name:'What homes need to grow',say:'Water, services and room',pic:'well',face:8,steps:[
+  {title:()=>'Look inside a home',say:()=>'Every home lists what it has and what it’s missing. It grows when it has everything.',go:'Show me',skip:S=>!homes(S).length,act:(S,k)=>{const L=homes(S);k.see((L.find(b=>S.needFor(b).miss.length)||L[0]).id)}},
+  {title:()=>'See how far water reaches',say:()=>'Colours on the map show which homes are covered. Swipe the names to see other services.',go:'Show me',act:(S,k)=>k.heat('water')},
+  {title:()=>'Leave room for big homes',say:()=>'Dense plots grow taller. The biggest homes need four of them in a square.',go:'Homes',act:(S,k)=>k.setTool({type:'zone',key:'R',dens:S.pop>700?2:S.pop>150?1:0})},
+  {title:()=>'Give them things to buy',say:(S,k)=>`Better homes want ${k.lc(k.GOODS.w0[0])} and ${k.lc(k.GOODS.w1[0])}. Stores shows what the city makes and uses.`,go:'Stores',act:(S,k)=>k.open('Stores')}]},
+ {name:'Money that lasts',say:'Taxes, trade and what things cost to run',pic:'caravan',face:1,steps:[
+  {title:()=>'Follow the money',say:()=>'Each line opens to show where the money comes from and where it goes.',go:'Money',act:(S,k)=>k.open('Money')},
+  {title:()=>'Set your taxes',say:()=>'Low taxes bring newcomers, and high ones pay for services. Change them a little at a time.',go:'Taxes',act:(S,k)=>k.open('Taxes')},
+  {title:()=>'Sell what you don’t need',say:()=>'Neighbours pay well for what they’re short of. A deal carries on by itself.',go:'Trade',act:(S,k)=>k.open('Neighbours')},
+  {title:()=>'When you’re losing money',say:()=>'This page lists what you can change, and what each change is worth a month.',go:'Show me',act:(S,k)=>k.open('Money','fix')}]},
+ {name:'Streets that flow',say:'Avenues, roundabouts and stops',pic:'br7a',face:5,steps:[
+  {title:()=>'Line a street with trees',say:()=>'An avenue raises the value of the land beside it. You can draw it over an old road.',go:'Avenue',act:(S,k)=>k.setTool({type:'road',kind:3})},
+  {title:()=>'Draw a roundabout',say:()=>'Choose Circle and tap a junction. Pull outwards for a bigger ring.',go:'Circle',act:(S,k)=>k.setTool({type:'road',form:2})},
+  {title:()=>'Find the jams',say:()=>'Red streets have too many people on them. Stops and lines take some of them off the road.',go:'Traffic',skip:S=>S.era<3,act:(S,k)=>k.heat('traffic')},
+  {title:()=>'Draw a line',say:()=>'Buses, trams and trains earn fares. Lines through busy streets that meet carry the most.',go:'Lines',skip:S=>S.era<3,act:(S,k)=>k.open('Lines')}]},
+ {name:'A city people love',say:'Green, quiet and safe',pic:'garden',face:0,steps:[
+  {title:()=>'Ask them',say:()=>'People shows what the city is happy about, and what’s bringing it down.',go:'People',act:(S,k)=>k.open('People')},
+  {title:()=>'Plant something',say:()=>'Trees, gardens and water make a street more beautiful, and homes there are worth more.',go:'Trees',act:(S,k)=>k.setTool({type:'place',k:'palms'})},
+  {title:()=>'Keep the streets safe',say:(S,k)=>`Crime grows where people are out of work and there’s no ${k.lc(k.PLACE.watch.name)}.`,go:'Crime',act:(S,k)=>k.heat('crime')},
+  {title:()=>'Mind the smoke',say:()=>'It blows in from the west. Put workshops and mines on the east side, away from homes.',go:'Smoke',act:(S,k)=>k.heat('dirt')}]},
+ {name:'Making the next age',say:'Goals, the wonder and what carries over',pic:'pyr5',face:4,steps:[
+  {title:()=>'Meet the goals',say:()=>'The bar at the top fills as you meet them. Tap a goal and it takes you to what helps.',go:'Goals',act:(S,k)=>k.open('Goals')},
+  {title:()=>'Raise the wonder',say:()=>'One wonder is enough for an age, and you pick which. It needs stone every month, so start as early as you can.',go:'Wonder',act:(S,k)=>k.wonder()},
+  {title:()=>'Learn new ideas',say:()=>'Schools bring in knowledge. Spend it on ideas that last for the rest of the game.',go:'Ideas',act:(S,k)=>k.open('Ideas')},
+  {title:()=>'Carry something over',say:()=>'When an age ends, you choose what it’s remembered for. That stays with the city for good.',go:'Finish'}]}];
+const esc=t=>t.replace(/[&<]/g,c=>c=='&'?'&amp;':'&lt;');
