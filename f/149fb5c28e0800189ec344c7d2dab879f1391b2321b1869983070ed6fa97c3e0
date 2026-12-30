@@ -1,0 +1,80 @@
+// Tunnels, motorways, one-way streets, bus, tram and underground lines, and what lies under the ground. Rules only, no graphics. sim.js calls these with the city as S
+import {N,TILE,HALF,wx,idx,inside,LAND,SLOPE,STEEP,riverZ,groundY} from './land.js';
+import {ORES,ROUTE} from './eras.js';
+export const SIDE=[[1,0],[-1,0],[0,1],[0,-1]],BACK=[,2,1,4,3];          // the order of a one-way street's four directions: 1 east, 2 west, 3 south, 4 north
+const Y=i=>groundY(wx(i%N),wx(i/N|0)),clamp=(v,a=0,b=1)=>Math.min(b,Math.max(a,v));
+export const beside=i=>SIDE.map(([a,b])=>inside(i%N+a,(i/N|0)+b)?i+a+b*N:-1),heading=(i,j)=>j==i+1?1:j==i-1?2:j==i+N?3:j==i-N?4:0;
+// ---- tunnels. p: the tiles from mouth to mouth, both mouths on the surface. t: road, track or way (motorway)
+export const LONG=70;const far=(a,b)=>Math.abs(Y(a)-Y(b));
+// goes along a stroke and tunnels through whatever is too steep. Returns the tiles left on the surface, the tunnels, and what couldn't be crossed
+export function bore(path,t='road'){const lim=t=='track'?STEEP:STEEP*1.7,open=[],tuns=[],bad=[],flat=i=>LAND[i]<2||SLOPE[i]<=lim;for(let k=0;k<path.length;){const i=path[k];if(flat(i)){open.push(i);k++;continue}
+  const a=k-1;let j=0;if(a>=0&&open[open.length-1]==path[a]&&LAND[path[a]]>1)for(let q=k+1;q<path.length&&q-a<=LONG;q++){if(LAND[path[q]]<2)break;if(flat(path[q])&&far(path[a],path[q])<=1.5*(q-a)){j=q;break}}
+  if(j){tuns.push({t,p:path.slice(a,j+1)});k=j}else{bad.push(i);k++}}return{open,tuns,bad}}
+// goes along a stroke and climbs whatever is too steep on a road held up by supports, starting far enough back that it's never steeper than a mountain road
+const GRADE={road:2,way:1.4,track:1.3},over_=i=>Y(i)+.35+Math.min(1,SLOPE[i]*.3);
+export function climb(path,t='road'){const lim=t=='track'?STEEP:STEEP*1.7,G=GRADE[t],open=[],tuns=[],bad=[],flat=i=>LAND[i]>1&&SLOPE[i]<=lim;let stop=0;for(let k=0;k<path.length;){const i=path[k];if(LAND[i]<2||SLOPE[i]<=lim){open.push(i);k++;continue}
+  let a=k-1,q=k+1;const okA=()=>{if(!flat(path[a]))return 0;for(let j=a+1;j<q;j++)if(over_(path[j])>Y(path[a])+G*(j-a))return 0;return Y(path[q])<=Y(path[a])+G*(q-a)},okQ=()=>{if(!flat(path[q]))return 0;for(let j=a+1;j<q;j++)if(over_(path[j])>Y(path[q])+G*(q-j))return 0;return Y(path[a])<=Y(path[q])+G*(q-a)};
+  if(a<stop){bad.push(i);stop=++k;continue}while(q<path.length&&!okQ()&&LAND[path[q]]>1)q++;while(q<path.length&&a>stop&&!okA()&&LAND[path[a]]>1)a--;
+  if(q>=path.length||!okA()||!okQ()){const e=Math.max(k+1,Math.min(q,path.length));for(;k<e;k++)(flat(path[k])?open:bad).push(path[k]);stop=k;continue}
+  open.length-=k-1-a;tuns.push({t,up:1,p:path.slice(a,q+1)});k=stop=q}return{open,tuns,bad}}
+export const over=(path,t,up)=>up&&t!='way'?climb(path,t):up?{open:path,tuns:[],bad:[]}:bore(path,t);
+// height of the road at each tile between the mouths. Climbing roads also keep the ground under them clear
+export function heights(S){S.under=new Uint8Array(N*N);for(const q of S.tuns){const n=q.p.length-1,top=i=>q.t=='way'?S.wayY[i]:Math.max(0,Y(i))+.1,a=top(q.p[0]),b=top(q.p[n]);q.y=q.p.map((i,k)=>{let y=a+(b-a)*k/n;if(q.up&&k&&k<n)for(let j=1;j<n;j++)y=Math.max(y,over_(q.p[j])-GRADE[q.t]*Math.abs(j-k));return y});if(q.up)for(let k=1;k<n;k++)S.under[q.p[k]]=1}}
+// the other end of each tunnel, for one kind
+export function mouths(S,t){const M=new Map(),put=(a,b)=>M.has(a)?M.get(a).push(b):M.set(a,[b]);for(const q of S.tuns)if(q.t==t){const a=q.p[0],b=q.p[q.p.length-1];put(a,b);put(b,a)}return M}
+// ---- round roads. [x, z, r, sx, sz]: the middle, the radius in tiles, and for a curve which quarter of the circle it is (0, 0 for all of it)
+export const HOOP=.8;                                             // how far from the line a tile may be and still belong to the road
+const quarter=(q,x,z)=>(!q[3]||(x-q[0])*q[3]>=0)&&(!q[4]||(z-q[1])*q[4]>=0),about=(q,R,ok)=>{const L=[],n=Math.ceil(R);for(let z=q[1]-n;z<=q[1]+n;z++)for(let x=q[0]-n;x<=q[0]+n;x++)if(inside(x,z)&&quarter(q,x,z)&&ok(Math.hypot(x-q[0],z-q[1])))L.push(idx(x,z));return L};
+export const hoop=q=>about(q,q[2]+1,d=>Math.abs(d-q[2])<=HOOP);
+export const small=q=>q[2]<=3&&!q[3];                             // a roundabout: nothing else can stand in the middle
+export const isle=q=>small(q)?about(q,q[2],d=>d<q[2]-HOOP):[];
+// which round road each tile belongs to, and the tiles kept clear in the middle of roundabouts. A round road goes when none of it is left
+export function rounds(S){S.ringAt=new Map();S.isles=new Set();if(!S.rings.length)return;S.rings=S.rings.filter(q=>{const L=hoop(q),n=L.filter(i=>S.road[i]).length;return small(q)?n==L.length:n>0});for(const q of S.rings){for(const i of hoop(q))if(S.road[i]&&!S.ringAt.has(i))S.ringAt.set(i,q);for(const i of isle(q))S.isles.add(i)}}
+// taking away any part of a roundabout takes away all of it
+export const wipe=(S,tiles)=>{const T=new Set(tiles);for(const q of S.rings)if(small(q)){const L=hoop(q);if([...L,...isle(q)].some(i=>T.has(i)))for(const i of L)T.add(i)}return[...T]};
+// ---- motorways: 1 the motorway, 2 a slip road. They run over streets, track and water, and only slip roads join them to streets
+export function decks(S){const W=S.way,D=S.wayY=new Float32Array(N*N),L=[];for(let i=0;i<N*N;i++)if(W[i])L.push(i);if(!L.length)return;
+ for(const i of L)if(W[i]==1)D[i]=LAND[i]<1?6.2:Math.max(0,Y(i))+(S.road[i]||S.track[i]?6.3:.45+Math.min(1.6,SLOPE[i]*.5));
+ for(let n=0,go=1;go&&n<200;n++){go=0;for(let k=0;k<L.length;k++){const i=L[n%2?L.length-1-k:k];if(W[i]!=1)continue;for(const j of beside(i))if(j>=0&&W[j]==1&&D[j]-1.25>D[i]){D[i]=D[j]-1.25;go=1}}}
+ // slip roads run evenly from the motorway down to the street
+ const slip=L.filter(i=>W[i]==2);for(const i of slip)D[i]=Y(i)+1;for(let n=0;n<80;n++)for(const i of slip){let s=0,c=0;for(const j of beside(i))if(j>=0&&(W[j]||S.road[j])){s+=W[j]?D[j]:Math.max(0,Y(j))+.1;c++}if(c)D[i]=Math.max(LAND[i]?Y(i)+.15:1.5,s/c)}}
+// which slip roads lead somewhere, and whether a motorway reaches the edge of the map
+export function motorways(S){S.exits=[];S.wayOut=0;const W=S.way,seen=new Uint8Array(N*N),M=mouths(S,'way');for(let i=0;i<N*N;i++)if(W[i]&&!seen[i]){const L=[i],E=[];let edge=0;seen[i]=1;for(let h=0;h<L.length;h++){const c=L[h],x=c%N,z=c/N|0;if(W[c]==1&&(!x||!z||x==N-1||z==N-1))edge=1;for(const j of[...beside(c),...(M.get(c)||[])]){if(j<0)continue;if(W[c]==2&&S.net[j]&&!E.includes(c))E.push(c);if(W[j]&&!seen[j]){seen[j]=1;L.push(j)}}}
+  const wide=E.some(a=>E.some(b=>Math.hypot(a%N-b%N,(a/N|0)-(b/N|0))>9));if(edge&&E.length)S.wayOut=1;if(wide||edge)S.exits.push(...E)}}
+// ---- one-way streets. A street helps only if a car can get to it and get back again
+export const goes=(S,i,j)=>{const d=heading(i,j);return !d||(!S.flow[i]||S.flow[i]==d)&&(!S.flow[j]||S.flow[j]!=BACK[d])};
+export function flows(S){S.stuck=null;if(!S.flow.some(v=>v))return;const M=mouths(S,'road'),run=back=>{const see=new Uint8Array(N*N),q=[S.gate];see[S.gate]=1;while(q.length){const i=q.pop();for(const j of[...beside(i),...(M.get(i)||[])])if(j>=0&&S.net[j]&&!see[j]&&(back?goes(S,j,i):goes(S,i,j))){see[j]=1;q.push(j)}}return see},a=run(0),b=run(1);S.stuck=new Set();for(let i=0;i<N*N;i++)if(S.flow[i]&&!(a[i]&&b[i]))S.stuck.add(i)}
+// ---- lines people ride. The way along the streets from one stop to the next
+export function along(S,a,b,open){if(a==b)return[a];const M=open?new Map:mouths(S,'road'),P=new Map([[a,-1]]),q=[a];for(let h=0;h<q.length;h++)for(const j of[...beside(q[h]),...(M.get(q[h])||[])])if(j>=0&&S.net[j]&&!P.has(j)){P.set(j,q[h]);if(j==b){const L=[];for(let k=b;k>=0;k=P.get(k))L.push(k);return L.reverse()}q.push(j)}return null}
+// a deep line goes straight, with one bend
+const deep=(a,b)=>{const L=[a];let x=a%N,z=a/N|0;const X=b%N,Z=b/N|0;while(x!=X||z!=Z){const dx=Math.sign(X-x),dz=Math.sign(Z-z);if(Math.abs(X-x)>=Math.abs(Z-z))x+=dx;else z+=dz;L.push(idx(x,z))}return L};
+export function legs(S,k,stops){const L=[];for(let n=0;n<stops.length-1;n++){const p=k=='tube'?deep(stops[n],stops[n+1]):along(S,stops[n],stops[n+1],k=='el');if(!p)return null;L.push(...(n?p.slice(1):p))}return L}
+export const routeCost=(S,k,stops,path=legs(S,k,stops))=>Math.round((stops.length*ROUTE[k].stop+(path?.length||0)*ROUTE[k].tile)*S.age.cost);
+export const near=(S,i,r=2)=>{let b=-1,m=9;for(let z=-r;z<=r;z++)for(let x=-r;x<=r;x++){const X=i%N+x,Z=(i/N|0)+z,d=Math.hypot(x,z);if(inside(X,Z)&&S.net[idx(X,Z)]&&LAND[idx(X,Z)]>1&&d<m){m=d;b=idx(X,Z)}}return b};
+// how high the overground runs on each tile it uses: clear of the street and any motorway, never steep, and level at its stations
+export function aloft(S){const H=new Map(),E=new Map(),flat=[];for(const r of S.routes)if(r.k=='el'&&r.path)r.path.forEach((i,k)=>{H.set(i,Math.max(S.deckY(wx(i%N),wx(i/N|0))??Math.max(0,Y(i)),S.way[i]?S.wayY[i]:-9)+5.5);const e=E.get(i)||E.set(i,new Set).get(i);for(const j of[r.path[k-1],r.path[k+1]])if(j!=null)e.add(j);if(r.stops.includes(i))flat.push([r.path[k-1],i,r.path[k+1]].filter(j=>j!=null))});
+ for(let n=0,go=1;go&&n<300;n++){go=0;for(const[i,e]of E)for(const j of e)if(H.get(j)-1>H.get(i)+.001){H.set(i,H.get(j)-1);go=1}for(const F of flat){const t=Math.max(...F.map(i=>H.get(i)));for(const i of F)if(H.get(i)<t-.001){H.set(i,t);go=1}}}return{H,E}}
+export function transit(S,spread,M){const K=S.age;S.fares=0;S.runs=0;for(const r of S.routes){const R=ROUTE[r.k];r.path=r.stops.every(i=>S.net[i])?legs(S,r.k,r.stops):null;r.riders=0;r.fits=1;if(!r.path){r.cut=1;continue}r.cut=0;const reach=R.r*K.r*S.perk('transit')*S.wide('stop');let P=0;for(const b of S.B.values())if(b.pop&&r.stops.some(i=>Math.hypot(b.x+b.w/2-.5-i%N,b.z+b.d/2-.5-(i/N|0))<reach))P+=b.pop;r.near=P}
+ for(const r of S.routes){const R=ROUTE[r.k];if(r.cut)continue;const reach=R.r*K.r*S.perk('transit')*S.wide('stop');
+  // lines that meet carry more people, because they can change from one to the other
+  r.meets=S.routes.filter(o=>o!=r&&!o.cut&&o.stops.some(i=>r.stops.some(j=>Math.hypot(i%N-j%N,(i/N|0)-(j/N|0))<=2.5))).length;
+  const want=r.near*Math.min(.6,.35+.06*r.meets),room=r.n*R.cap*K.pop;r.riders=Math.min(want,room);r.fits=want?clamp(room/want):1;for(const i of r.stops)spread(M.transit,{x:i%N,z:i/N|0,w:1,d:1},reach,.5+.5*r.fits);
+  S.fares+=r.riders*.03*K.rich*[1,.5,0][S.laws.fares||0];S.runs+=r.n*R.run*K.up;
+  for(const i of r.stops)for(const j of[i,...beside(i)]){const b=S.B.get(S.at[j]);if(b&&/^(stop|metro)$/.test(b.k))S.linked.add(b.id)}}}
+// ---- what lies under the ground. Worked out once when a city begins and then kept with it
+export function deposits(S,out=[]){const s=S.land0||4,g=S.gate,gx=g%N,gz=g/N|0,old=out.length,h=(a,b)=>{let t=Math.imul(a*7919+s*104729^0x9E3779B9,0x85EBCA6B)^Math.imul(b+77,0xC2B2AE35);t^=t>>>15;t=Math.imul(t,0x2C1B3C6D);return((t^t>>>13)>>>0)/4294967296};let q=0;
+ if(!old)for(const k in ORES){q++;for(let n=0;n<(k=='oil'?6:4);n++){const sea=k=='oil'&&n>3;for(let t=0;t<260;t++){const a=h(q*31+n,t*2)*6.283,d=(n<1?14:n<2?24:36)+h(q*31+n,t*2+1)*(n<2?34:66),x=Math.round(gx+Math.cos(a)*d),z=Math.round(gz+Math.sin(a)*d*.9),r=3.2+h(q+n,t)*2.6;if(x<7||z<7||x>N-8||z>N-8||out.some(o=>Math.hypot(o.x-x,o.z-z)<o.r+r+2))continue;
+   let ok=1;for(let v=-1;v<2&&ok;v++)for(let u=-1;u<2;u++){const i=idx(x+u,z+v);if(sea?LAND[i]||Math.abs(wx(z+v)-riverZ(wx(x+u)))<24:LAND[i]<2||SLOPE[i]>STEEP*1.7)ok=0}if(!ok||!sea&&t<130&&ORES[k].rock&&LAND[idx(x,z)]!=3)continue;out.push({k,x,z,r:Math.round(r*10)/10,dug:0});break}}}
+ // the great fields, 200 to 400 m across: two for the first ages, then coal or iron, oil, and one for the modern age. A town can live off one
+ const A=['salt','copper','gold','spice','marble','gems'],a=Math.floor(h(1,900)*6),big=[A[a],A[(a+1+Math.floor(h(2,900)*5))%6],h(3,900)<.5?'coal':'iron','oil',h(4,900)<.5?'uranium':'lithium'];
+ big.forEach((k,n)=>{for(let t=0,r=13+h(n+50,901)*11;t<500;t++){if(t%60==59)r=Math.max(12,r*.88);const a=h(n+50,t*2)*6.283,d=34+r+h(n+50,t*2+1)*78,x=Math.round(gx+Math.cos(a)*d),z=Math.round(gz+Math.sin(a)*d),R=Math.ceil(r);if(x<R+3||z<R+3||x>N-R-4||z>N-R-4||out.some(o=>o.big&&Math.hypot(o.x-x,o.z-z)<o.r+r+6))continue;
+   let ok=0,all=0,used=0;for(let v=-R;v<=R;v+=2)for(let u=-R;u<=R;u+=2)if(Math.hypot(u,v)<=r){const i=idx(x+u,z+v);all++;if(LAND[i]>1&&SLOPE[i]<=STEEP*1.7)ok++;if(S.road[i]||S.zone[i])used++}if(ok<all*(t<250?.85:.7)||used>all*.12)continue;out.push({k,x,z,r:Math.round(r*10)/10,dug:0,big:1});break}});
+ // and more small ones further out
+ q=0;for(const k in ORES){q++;for(let n=0;n<6;n++)for(let t=0;t<120;t++){const a=h(q*37+n+400,t*2)*6.283,d=40+h(q*37+n+400,t*2+1)*(n<3?75:200),x=Math.round(gx+Math.cos(a)*d),z=Math.round(gz+Math.sin(a)*d),r=3.6+h(q+n+400,t)*3;if(x<9||z<9||x>N-10||z>N-10||out.some(o=>Math.hypot(o.x-x,o.z-z)<o.r+r+2)||LAND[idx(x,z)]<2||SLOPE[idx(x,z)]>STEEP*1.7||S.zone[idx(x,z)])continue;out.push({k,x,z,r:Math.round(r*10)/10,dug:0});break}}
+ return out}
+// the great ones have a ragged edge
+export const inOre=(o,x,z)=>{const u=x-o.x,v=z-o.z,d=Math.hypot(u,v);if(!o.big)return d<=o.r;if(d>o.r*1.2)return false;const a=Math.atan2(v,u);return d<=o.r*(1+.11*Math.sin(a*3+o.x)+.08*Math.sin(a*5+o.z))};
+export const holds=o=>ORES[o.k].holds*(o.big?o.r*o.r/16:Math.max(1,o.r*o.r/20));
+export const oreAt=(S,x,z,k)=>S.ores.find(o=>(!k||o.k==k)&&ORES[o.k].from<=S.era&&inOre(o,x,z));
+// how much of a mine sits on what it digs, less as the ground runs out
+export function lode(S,b){const k=b.ore;let n=0,o=null;for(let j=0;j<b.d;j++)for(let i=0;i<b.w;i++){const q=oreAt(S,b.x+i,b.z+j,k);if(q){n++;o=q}}return{o,rich:o?n/(b.w*b.d)*clamp((1-o.dug/holds(o))*(o.big?3:1),.25,1):0}}
