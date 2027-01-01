@@ -1,0 +1,55 @@
+// The forty achievements. Each: picture, name, what to do, what the card says once it's done, and how far along this city is as [now, needed, '%'].
+// S is the city, with S.did for what it has to remember. A is this phone's record across cities: n nations started, f nations taken to the Future Age, got what's been earned.
+// y: [column of the city's book, amount] or an age, to find the year something happened in a city from before achievements
+import {N,LAND,YEAR,MONTH,PLACE,outOf,won} from './sim.js';
+const is=v=>[v?1:0,1],people=n=>S=>[S.best||S.pop,n],age=e=>S=>is(S.era>=e&&S.start<e),done=S=>[...S.B.values()].filter(b=>won(b.k)&&b.stage>=5),part=(a,b)=>Math.min(1,a/b);
+// stretches of road with water under them
+export const bridges=S=>{const seen=new Set;let n=0;for(let i=0;i<N*N;i++)if(S.road[i]&&!LAND[i]&&!seen.has(i)){n++;const L=[i];seen.add(i);for(const a of L)for(const j of[a%N?a-1:-1,a%N<N-1?a+1:-1,a-N,a+N])if(j>=0&&j<N*N&&S.road[j]&&!LAND[j]&&!seen.has(j)){seen.add(j);L.push(j)}}return n};
+// how much of the city's electricity comes from wind and sun
+export const clean=S=>{let c=0,all=0;for(const b of S.B.values()){const o=PLACE[b.k]&&b.pr>=1?outOf(b,'power'):0;all+=o;if(b.k=='solar'||b.k=='sunfarm')c+=o}const g=S.grid?.power;return S.era<4||S.pop<1000||!all?0:c/all*Math.min(1,g?.ok??0)*(S.pacts.some(p=>p.k=='power'&&p.n>0)?.9:1)};
+export const MEDALS={
+ town:['R2_1','A proper town','Reach 1,000 people','1,000 people live here',people(1e3),[2,1e3]],
+ city:['C3_0','A real city','Reach 10,000 people','10,000 people live here',people(1e4),[2,1e4]],
+ big:['uni','Standing room only','Reach 50,000 people','50,000 people live here',people(5e4),[2,5e4]],
+ huge:['stadium','Everyone’s moving here','Reach 100,000 people','100,000 people live here',people(1e5),[2,1e5]],
+ old:['temple','Still standing','Keep an Ancient Age building standing in the Future Age','An Ancient Age building made it to the Future Age',S=>is(S.era>4&&[...S.B.values()].some(b=>b.era==1&&b.k!='landing'&&b.k!='ruin')),5],
+ age2:['watch','Behind stone walls','Reach the Middle Ages','You reached the Middle Ages',age(2),2],
+ age3:['rail','Full steam ahead','Reach the Age of Steam','You reached the Age of Steam',age(3),3],
+ age4:['airport','Modern times','Reach the Modern Age','You reached the Modern Age',age(4),4],
+ age5:['fusion','Future proof','Reach the Future Age','You reached the Future Age',age(5),5],
+ all:['cityhall','Nothing left to prove','Meet every goal of the Future Age','You met every goal of the Future Age',S=>S.era<5?[0,S.goals().length]:S.done?[1,1]:(G=>[G.filter(g=>g[3]>=1).length,G.length])(S.goals())],
+ wonder:['pyr5','Worth the wait','Finish a wonder','You finished a wonder',S=>is(done(S).length)],
+ own:['obelisk','National treasure','Build your nation’s own wonder','You built your nation’s own wonder',S=>is(done(S).some(b=>b.k=='pyramid'))],
+ five:['wonder4','Wonder years','Build a wonder in every age of the same city','You built a wonder in every age',S=>[new Set(done(S).map(b=>b.era)).size,5]],
+ three:['boat0','Well travelled','Start cities in three nations','You’ve started cities in three nations',(S,A)=>[A.n.length,3]],
+ eight:['ferry','Halfway round the world','Start cities in eight nations','You’ve started cities in eight nations',(S,A)=>[A.n.length,8]],
+ world:['light','Seen it all','Start cities in all sixteen nations','You’ve started cities in all sixteen nations',(S,A)=>[A.n.length,16]],
+ far:['airport3','Three futures','Take three nations to the Future Age','Three nations have reached the Future Age',(S,A)=>[A.f.length,3]],
+ happy:['park','Nobody’s complaining','Keep 10,000 people 95% content','10,000 people are 95% content',S=>[Math.floor(100*part(S.pop,1e4)*part(S.mood,94.5)),100,'%']],
+ safe:['police','Leave the door open','Get crime down to 5% in a city of 1,000','Crime is down to 5%',S=>S.pop<1e3||S.stat.crime==null?[0,100,'%']:[Math.floor(100*Math.min(1,(1-S.stat.crime)/.945)),100,'%']],
+ fest:['square','Crowd pleaser','Hold ten festivals in one city','You held ten festivals in one city',S=>[S.did.fest||0,10]],
+ save:['bank','Money in the bank','Have 100,000 in the bank','There’s 100,000 in the bank',S=>[Math.max(0,S.did.rich||S.money),1e5],[3,1e5]],
+ rich:['bourse','Rainy day money','Have 1,000,000 in the bank','There’s 1,000,000 in the bank',S=>[Math.max(0,S.did.rich||S.money),1e6],[3,1e6]],
+ loan:['post','All square','Pay off a loan','You paid off a loan',S=>is(S.did.loan)],
+ profit:['caravan','Back in business','Turn three months of losses into three months of profit','The city is making money again',S=>is(S.did.profit)],
+ notax:['R3_0','No place like home','Go five years without taxing homes, with 500 people or more','Homes went untaxed for five years',S=>[Math.floor((S.did.notaxed||0)*MONTH/YEAR),5]],
+ fire:['fire','Not this time','Put out a fire before it spreads','You put out a fire before it spread',S=>is(S.did.fire)],
+ hard:['healer','Through the worst','Get through a crisis','The city came through a crisis',S=>is(S.hit.length-(S.crisis?1:0)>0)],
+ hards:['hospital','Tough as old boots','Survive every age’s crisis in one city','The city survived every age’s crisis',S=>[S.hit.length-(S.crisis?1:0),5]],
+ riot:['barracks','Cooler heads','Calm a riot','You calmed a riot',S=>is(S.did.riot)],
+ river:['sewage','Swim in it','Clean up a dirty river','The river runs clear again',S=>is(S.did.river)],
+ link:['track','Next stop, the neighbours','Link a railway to a neighbour','Your railway reaches the neighbours',S=>is(S.rails?.some(r=>r.edge))],
+ lines:['bus','Every which way','Run buses, trams, overground and underground together','Buses, trams, overground and underground all running',S=>[new Set(S.routes.map(r=>r.k)).size,4]],
+ bridge:['br7a','Water under ten bridges','Build ten bridges','You built ten bridges',S=>[bridges(S),10]],
+ planes:['airport2','Frequent flyer','Own all three sizes of airport','You own all three sizes of airport',S=>[['airport','airport2','airport3'].filter(k=>S.count[k]).length,3]],
+ rocket:['spaceport','Lift-off','Launch a rocket','You launched a rocket',S=>is(S.did.rocket)],
+ deals:['quay','Good neighbours','Have a deal with every neighbour at once','You have a deal with every neighbour',S=>[new Set(S.deals.map(d=>d.c)).size,4]],
+ street:['bazaar','Shop local','Start a trade street','Three makers side by side started a trade street',S=>is(S.guild?.size)],
+ rush:['goldmine','Strike it lucky','Strike a rush','You struck a rush',S=>is(S.did.rush||S.rush)],
+ clean:['solar','Clean living','Run a Modern Age city on wind and sun alone','The city runs on wind and sun',S=>[Math.floor(100*clean(S)+1e-6),100,'%']],
+ gov:['court','Open to ideas','Try five kinds of government in one city','You’ve tried five kinds of government',S=>[new Set([...S.did.gov||[],S.gov]).size,5]]};
+// adds what this city has earned to the record, and returns what's new
+export function award(S,A){if(S.free)return[];const add=(L,v)=>L.includes(v)||L.push(v);if(S.pop>0)add(A.n,S.nation);if(S.era>4&&S.start<5)add(A.f,S.nation);
+ return Object.keys(MEDALS).filter(k=>{if(A.got[k])return 0;const[a,b]=MEDALS[k][4](S,A);if(a<b)return 0;A.got[k]={y:S.when,c:S.name};return 1})}
+// the year it really happened, for a city from before achievements. Empty when nobody wrote it down
+export function dateOf(k,S){const y=MEDALS[k][5],r=y&&S.book.P.find(p=>y.length?p[y[0]]>=y[1]:p[1]>=y),v=r?.[6];return v==null?'':v<0?-v+' BC':v+''}
